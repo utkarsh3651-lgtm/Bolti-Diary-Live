@@ -7,6 +7,10 @@
 **Speak one sentence. Every register fills itself.**
 A voice-first register for ASHA and Anganwadi workers.
 
+### 🌐 Live demo: **https://bolti-diary-572928953208.asia-south1.run.app**
+
+Hosted on Google Cloud Run (asia-south1). Sign in as **Asha Devi**, PIN **`1111`**. Demo data is fictional; use Settings → Reset demo data to start fresh.
+
 [![Gemini Live](https://img.shields.io/badge/Gemini%20Live-API%20integration-8E75B2?style=for-the-badge&logo=googlegemini&logoColor=white)](https://ai.google.dev/gemini-api/docs/live)
 
 ![FastAPI](https://img.shields.io/badge/FastAPI-009688?logo=fastapi&logoColor=white)
@@ -22,7 +26,7 @@ A voice-first register for ASHA and Anganwadi workers.
 
 ## 👋 Quick start (2 minutes)
 
-1. Run it with Docker: `docker compose up --build`, then open **http://localhost:8080**.
+1. **Try the hosted app:** open https://bolti-diary-572928953208.asia-south1.run.app (no install). Or run it locally with Docker: `docker compose up --build`, then open **http://localhost:8080**.
 2. On the sign-in screen, **select ASHA (Asha Devi)** and type the password (PIN) **`1111`**.
 3. Tap the mic and speak a home visit in Hindi, English or Marathi, or just type it.
 
