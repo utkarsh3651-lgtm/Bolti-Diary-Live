@@ -222,6 +222,9 @@ body[data-route="record"] #view, body[data-route="saved"] #view { padding-bottom
 
 /* ---------- confirm ---------- */
 .confirm { display: grid; gap: 14px; }
+.inline-confirm { margin-top: 8px; }
+.inline-head { display: flex; align-items: center; gap: 6px; padding: 4px 0 8px; }
+.inline-head h2 { font-size: 20px; font-weight: 800; letter-spacing: -.3px; flex: 1; }
 .risk { position: relative; border-radius: var(--radius); padding: 14px 16px 14px; background: var(--refer-bg); color: #7d1d16; border: 1.5px solid #f2c2bc; overflow: hidden; transition: box-shadow .2s; }
 .risk.watch { background: var(--watch-bg); color: #6b4507; border-color: #f0d9a8; }
 .risk strong { display: block; font-size: 17px; padding-right: 110px; }

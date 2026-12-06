@@ -137,6 +137,17 @@ def _adk():
                     "risk": v["risk"]["level"]} for v in full["visits"][:6]],
                 "alerts": [{"status": a["status"], "date": a["created_at"][:10]} for a in full["alerts"][:3]]}
 
+    def find_all_by_name(name: str, tool_context: ToolContext) -> dict:
+        """Count and list EVERY woman or child whose first name matches, e.g. all records named Sunita. Use this for "how many Sunitas" questions."""
+        wanted = (store._norm(name).split() or [""])[0]
+        matches = []
+        for b in store.list_beneficiaries(_wid(tool_context)):
+            firsts = {(store._norm(b["name"]).split() or [""])[0], (store._norm(b["name_latin"]).split() or [""])[0]}
+            if wanted and wanted in firsts:
+                matches.append({"name": b["name"], "village": b["village"], "kind": b["kind"],
+                                "pregnancy_months_now": b.get("current_months")})
+        return {"count": len(matches), "matches": matches}
+
     def list_recent_visits(days: int, tool_context: ToolContext) -> dict:
         """List visits saved in the last N days (0 = today only)."""
         since = datetime.combine(date.today() - timedelta(days=max(0, days)), datetime.min.time()).astimezone()
@@ -179,7 +190,7 @@ def _adk():
     assistant = LlmAgent(name="bolti_assistant", model=MODEL,
                          instruction=lambda ctx: ASSISTANT_INSTRUCTION.format(
                              language=LANG_NAMES.get(ctx.state.get("lang", "en"), "English"), today=date.today().isoformat()),
-                         tools=[find_beneficiary_history, list_recent_visits, list_open_referrals,
+                         tools=[find_beneficiary_history, find_all_by_name, list_recent_visits, list_open_referrals,
                                 list_visits_due_today, medicine_given_summary, list_care_gaps],
                          generate_content_config=types.GenerateContentConfig(temperature=0.1),
                          description="Answers questions about the worker's records using past visits.")

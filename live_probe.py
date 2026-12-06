@@ -7,7 +7,7 @@ LOCATIONS = ["global", "us-central1"]
 
 async def try_one(model, location):
     c = genai.Client(vertexai=True, project=os.environ["GOOGLE_CLOUD_PROJECT"], location=location)
-    cfg = types.LiveConnectConfig(response_modalities=["TEXT"])
+    cfg = types.LiveConnectConfig(response_modalities=["AUDIO"])
     try:
         async with c.aio.live.connect(model=model, config=cfg) as s:
             await s.send_client_content(

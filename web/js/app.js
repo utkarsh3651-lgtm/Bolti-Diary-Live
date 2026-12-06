@@ -42,7 +42,7 @@ const draft = {
 };
 
 // ------------------------------------------------------------------ router
-const routes = { login: viewLogin, home: viewHome, record: viewRecord, confirm: viewConfirm, saved: viewSaved, registers: viewRegisters,
+const routes = { login: viewLogin, home: viewHome, record: viewRecord, saved: viewSaved, registers: viewRegisters,
   ask: viewAsk, alerts: viewAlerts, b: viewProfile, queue: viewSupervisor, workers: viewWorkers, phone: viewPhone, mcp: viewMcp };
 export const go = (path) => { if (location.hash === '#/' + path) render(); else location.hash = '/' + path; };
 let renderSeq = 0;
@@ -55,7 +55,7 @@ async function render() {
   if (!state.token && name !== 'login') return go('login');
   const fallback = state.user?.role === 'supervisor' ? 'queue' : 'home';
   const fn = routes[name] || (() => go(state.token ? fallback : 'login'));
-  if (state.user?.role === 'supervisor' && ['home', 'record', 'confirm', 'saved', 'ask', 'alerts', 'phone'].includes(name)) return go('queue');
+  if (state.user?.role === 'supervisor' && ['home', 'record', 'saved', 'ask', 'alerts', 'phone'].includes(name)) return go('queue');
   if (state.user?.role === 'worker' && ['queue', 'workers'].includes(name)) return go('home');
   document.body.dataset.route = name || 'login';
   renderShell(name);
@@ -78,7 +78,7 @@ function renderShell(route) {
   const signedIn = !!state.token;
   $('#topbar').hidden = !signedIn;
   // The general Speak screen (#/record) keeps the bottom nav; a visit opened from a profile (#/record/<id>) does not.
-  $('#nav').hidden = !signedIn || (route === 'record' && location.hash.slice(2).includes('/')) || ['confirm', 'saved', 'phone', 'mcp'].includes(route);
+  $('#nav').hidden = !signedIn || (route === 'record' && location.hash.slice(2).includes('/')) || ['saved', 'phone', 'mcp'].includes(route);
   if (!signedIn) return;
   const sup = state.user.role === 'supervisor';
   const items = sup
@@ -501,6 +501,7 @@ async function viewRecord(bid, query, alive) {
       <button class="btn primary wide" id="goBtn" disabled>${icon('clipboard-list')} ${t('rec_continue')}</button>
       ${pickSttEngine() === 'none' ? `<p class="engine-note">${esc(t('no_stt'))}</p>` : ''}
       </div>
+      <div id="inlineConfirm" class="inline-confirm" hidden></div>
     </section>`;
   // The general Speak screen is Bolti (voice, with Boliye edits). A visit opened from a profile keeps the note flow.
   if (!forced) mountLive($('#boltiMount'), { mode: 'record' });
@@ -509,12 +510,21 @@ async function viewRecord(bid, query, alive) {
   $('#showType')?.addEventListener('click', () => { $('#noteWrap').hidden = false; goBtn.hidden = false; $('#showType').hidden = true; note.focus(); });
   const sync = () => { goBtn.disabled = !note.value.trim(); example.hidden = !!note.value.trim(); };
   note.addEventListener('input', sync);
+  // The confirm card appears on this screen, under the note or Bolti area. Save still needs a tap.
+  const showInline = (dr, { autoRead = true } = {}) => {
+    stopListening(); stopSpeaking();
+    $('#boltiMount')?.closest('.bolti-section')?.setAttribute('hidden', '');
+    $('#legacyRecord').hidden = true;
+    const host = $('#inlineConfirm');
+    host.hidden = false;
+    renderConfirm(host, dr, { alive, autoRead, refresh: () => showInline(draft.get() || dr, { autoRead: false }), onRestart: () => render() });
+  };
   const run = async () => {
     const text = note.value.trim(); if (!text) return;
     goBtn.disabled = true; goBtn.innerHTML = `<span class="spinner"></span> ${t('rec_understanding')}`;
     try {
       const d = await understand(text, null, { client_id: uid(), lang: getLang(), forced_match: forced, started_at: new Date().toISOString() });
-      draft.set(d); go('confirm');
+      draft.set(d); showInline(d);
     } catch (e) { toast(e.message || t('error_generic'), 'warn'); goBtn.disabled = false; goBtn.innerHTML = `${icon('clipboard-list')} ${t('rec_continue')}`; }
   };
   goBtn.onclick = run;
@@ -591,18 +601,17 @@ const YES = /^(yes|yeah|yep|ya|haan|han|haa|ha|hā|ho|hoy|correct|right|ok|okay|
 const NO = /^(no|nope|nahi|nahin|nai|नहीं|नही|नाही|नको|galat|गलत|चूक|wrong)$/i;
 const clean = (s) => s.toLowerCase().replace(/[.,!?।]/g, '').trim();
 
-async function viewConfirm(query, alive) {
-  const d = draft.get();
-  if (!d) return go('record');
+async function renderConfirm(host, d, { alive, autoRead = false, refresh, onRestart }) {
+  if (!d) return;
   await loadRules();
   if (!alive()) return;
   const f = d.fields;
   const missing = (f.missing || []).filter((m) => !(m === 'name' && d.match));
   const question = missing.length ? (d.source === 'gemini' && f.clarifying_question) || t('miss_q_' + missing[0]) : '';
   const lvl = d.risk.level;
-  view().innerHTML = `
+  host.innerHTML = `
     <section class="confirm">
-      <header class="sub-head"><a class="icon-btn" href="#/record" aria-label="${t('back')}">${icon('arrow-left')}</a><h1>${t('confirm_title')}</h1></header>
+      <header class="inline-head"><button class="icon-btn" type="button" data-act="restart" aria-label="${t('back')}">${icon('arrow-left')}</button><h2>${t('confirm_title')}</h2></header>
       ${lvl !== 'none' ? `<div class="risk ${lvl}" role="alert">
         <div class="stamp" aria-hidden="true">${t(lvl === 'refer' ? 'stamp_refer' : 'stamp_watch')}</div>
         <strong>${t(lvl === 'refer' ? 'risk_refer_title' : 'risk_watch_title')}</strong>
@@ -628,7 +637,7 @@ async function viewConfirm(query, alive) {
       <button class="btn primary grow" data-act="save">${icon('check')} ${t('confirm_save')}</button>
     </div>`;
 
-  const status = (html, cls = '') => { const el = $('#vstatus'); if (el) { el.className = `voice-status ${cls}`; el.innerHTML = html; } };
+  const status = (html, cls = '') => { const el = host.querySelector('#vstatus'); if (el) { el.className = `voice-status ${cls}`; el.innerHTML = html; } };
   let busy = false;
 
   const readback = async ({ thenListen = state.settings.voiceConfirm } = {}) => {
@@ -639,16 +648,16 @@ async function viewConfirm(query, alive) {
     if (deviceMode) {
       for (const [key, text] of lines) {
         if (!alive()) return;
-        $$('.line').forEach((l) => l.classList.toggle('speaking', l.dataset.field === key));
-        $('.risk')?.classList.toggle('speaking', key === 'risk');
+        host.querySelectorAll('.line').forEach((l) => l.classList.toggle('speaking', l.dataset.field === key));
+        host.querySelector('.risk')?.classList.toggle('speaking', key === 'risk');
         await speak(text, getLang());
       }
     } else {
-      $('.ledger')?.classList.add('speaking-all');
+      host.querySelector('.ledger')?.classList.add('speaking-all');
       await speak(lines.map((l) => l[1]).join(' '), getLang());
-      $('.ledger')?.classList.remove('speaking-all');
+      host.querySelector('.ledger')?.classList.remove('speaking-all');
     }
-    $$('.line.speaking, .risk.speaking').forEach((l) => l.classList.remove('speaking'));
+    host.querySelectorAll('.line.speaking, .risk.speaking').forEach((l) => l.classList.remove('speaking'));
     if (!alive()) return;
     status(`<span class="hint">${icon('mic', 'tiny')} ${t('readback_say')}</span>`);
     if (thenListen) await voiceReply();
@@ -673,14 +682,14 @@ async function viewConfirm(query, alive) {
     status(`<span class="spinner"></span> ${t('correcting')}`);
     try {
       const nd = await understand(text, d, { client_id: d.client_id, lang: d.lang, forced_match: d.forced_match, started_at: d.started_at });
-      draft.set(nd); busy = false; render();
+      draft.set(nd); busy = false; refresh();
     } catch { busy = false; status(''); toast(t('error_generic'), 'warn'); }
   };
 
   const save = async () => {
     if (busy) return; busy = true;
     stopListening(); stopSpeaking();
-    const btn = $('[data-act="save"]');
+    const btn = host.querySelector('[data-act="save"]');
     btn.disabled = true; btn.innerHTML = `<span class="spinner"></span>`;
     const payload = { client_id: d.client_id, transcript: d.transcript, language: { en: 'en-IN', hi: 'hi-IN', mr: 'mr-IN' }[d.lang] || 'en-IN',
       fields: d.fields, beneficiary_id: d.match?.id || null, recorded_at: new Date().toISOString(), source: d.source === 'gemini' ? 'voice+gemini' : 'voice+rules' };
@@ -707,20 +716,21 @@ async function viewConfirm(query, alive) {
     go('saved');
   };
 
-  view().addEventListener('click', (e) => {
+  host.onclick = (e) => {
     const line = e.target.closest('[data-field]');
-    if (line) { stopListening(); stopSpeaking(); return editField(line.dataset.field, d); }
+    if (line) { stopListening(); stopSpeaking(); return editField(line.dataset.field, d, refresh); }
     const act = e.target.closest('[data-act]')?.dataset.act;
+    if (act === 'restart') { stopListening(); stopSpeaking(); return onRestart?.(); }
     if (act === 'readback') readback({ thenListen: state.settings.voiceConfirm });
     if (act === 'change') { stopSpeaking(); voiceReply(t('readback_say')); }
     if (act === 'answer') { stopSpeaking(); voiceReply(question); }
     if (act === 'save') save();
-  });
+  };
 
-  if (state.settings.autoReadback && !query.edited) setTimeout(() => alive() && readback(), 350);
+  if (autoRead && state.settings.autoReadback) setTimeout(() => alive() && readback(), 350);
 }
 
-function editField(key, d) {
+function editField(key, d, onDone) {
   const f = d.fields;
   const num = (name, value, attrs = '') => `<input class="input num-in" type="number" inputmode="decimal" name="${name}" value="${value ?? ''}" ${attrs}>`;
   let body = '';
@@ -761,7 +771,7 @@ function editField(key, d) {
       f.missing = (f.missing || []).filter((m) => !({ bp: f.systolic, name: f.patient_name, pregnancy_months: f.pregnancy_months, weight: f.weight_kg, muac: f.muac_cm })[m]);
       d.risk = d.source === 'gemini' && d.match ? { ...evaluate(f), reasons: [...evaluate(f).reasons, ...(d.risk.reasons || []).filter((r) => r.code === 'bp_rising')] } : evaluateWithHistory(f, d.match?.history || []);
       if (d.risk.level === 'none' && d.risk.reasons.length) d.risk.level = 'watch';
-      const finish = (match) => { if (match !== undefined && !d.forced_match) d.match = match; draft.set(d); closeSheet(); go('confirm?edited=1'); };
+      const finish = (match) => { if (match !== undefined && !d.forced_match) d.match = match; draft.set(d); closeSheet(); onDone?.(); };
       if (key === 'patient_name') findLocalMatch(f).then(finish).catch(() => finish());
       else finish();
     });

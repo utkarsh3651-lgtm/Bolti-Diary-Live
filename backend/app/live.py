@@ -38,6 +38,7 @@ log = logging.getLogger("bolti.live")
 PROJECT = os.environ.get("GOOGLE_CLOUD_PROJECT", "").strip()
 LOCATION = os.environ.get("GOOGLE_CLOUD_LOCATION", "us-central1").strip()
 LIVE_MODEL = os.environ.get("GEMINI_LIVE_MODEL", "gemini-3.8-live").strip()
+LIVE_LOCATION = os.environ.get("GEMINI_LIVE_LOCATION", LOCATION).strip()
 TZ = ZoneInfo(os.environ.get("BOLTI_TZ", "Asia/Kolkata"))
 TOOL_TIMEOUT_S = float(os.environ.get("BOLTI_LIVE_TOOL_TIMEOUT", "8"))
 MAX_TOOL_CALLS_PER_TURN = 6
@@ -420,7 +421,7 @@ async def relay(ws: WebSocket, worker_id: str, mode: str = ASK_MODE) -> None:
 
     await ws.accept()
     worker = store.get_user(worker_id) or {}
-    client = genai.Client(vertexai=True, project=PROJECT, location=LOCATION)
+    client = genai.Client(vertexai=True, project=PROJECT, location=LIVE_LOCATION)
     config = types.LiveConnectConfig(
         response_modalities=["AUDIO"],
         system_instruction=system_prompt(worker, mode),
