@@ -1,46 +1,28 @@
-// Speech layer: browser speech recognition when available, Gemini transcription as fallback,
-// browser speech synthesis or Gemini TTS for read-back and briefings.
+// Speech layer. All listening goes through Gemini on Vertex AI (the phone records, the server transcribes).
+// Read-back and briefings use Gemini TTS when online; the phone's own voice is only a fallback when offline.
 import { api, state } from './api.js';
 
-const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-export const deviceSttAvailable = () => !!SR;
 const LOCALE = { en: 'en-IN', hi: 'hi-IN', mr: 'mr-IN' };
 
 let active = null; // current capture session
 
 /**
- * Start listening. Callbacks: onInterim(text), onLevel(0..1), onState('listening'|'processing'|'idle'), onError(code)
- * Resolves with the final transcript ('' if nothing heard).
+ * Start listening. Callbacks: onInterim(text), onLevel(0..1), onState('listening'|'processing'|'idle')
+ * Resolves with the final transcript ('' if nothing heard). Rejects with code 'no-stt' when offline.
  */
 export function listen({ lang, onInterim, onLevel, onState, maxMs = 45000, silenceMs = 1800, short = false } = {}) {
   stopListening();
-  const engine = pickSttEngine();
-  if (engine === 'none') return Promise.reject(Object.assign(new Error('no-stt'), { code: 'no-stt' }));
-  return engine === 'device'
-    ? listenDevice({ lang, onInterim, onLevel, onState, maxMs, silenceMs: short ? 1200 : silenceMs })
-        .catch((e) => {
-          // Electron/embedded browsers expose SpeechRecognition but fail with "network"; fall back to Gemini.
-          if (['network', 'service-not-allowed', 'language-not-supported', 'start-failed'].includes(e.code) && state.health?.ai) {
-            state.sttBroken = true;
-            return listenGemini({ lang, onInterim, onLevel, onState, maxMs, silenceMs });
-          }
-          throw e;
-        })
-    : listenGemini({ lang, onInterim, onLevel, onState, maxMs, silenceMs: short ? 1300 : silenceMs });
+  if (pickSttEngine() === 'none') return Promise.reject(Object.assign(new Error('no-stt'), { code: 'no-stt' }));
+  return listenGemini({ lang, onInterim, onLevel, onState, maxMs, silenceMs: short ? 1300 : silenceMs });
 }
 
 export function stopListening() { if (active) active.stop(); }
 export const isListening = () => !!active;
 
+/** Voice input needs the server (Gemini) and a microphone. Offline, the worker types the note instead. */
 export function pickSttEngine() {
-  const pref = state.settings.stt;
-  const gemini = !!state.health?.ai && navigator.onLine && !!navigator.mediaDevices?.getUserMedia && 'MediaRecorder' in window;
-  if (pref === 'gemini' && gemini) return 'gemini';
-  if (pref === 'device' && SR) return 'device';
-  if (SR && !state.sttBroken && navigator.onLine) return 'device';
-  if (gemini) return 'gemini';
-  if (SR) return 'device';
-  return 'none';
+  const ready = !!state.health?.ai && navigator.onLine && !!navigator.mediaDevices?.getUserMedia && 'MediaRecorder' in window;
+  return ready ? 'gemini' : 'none';
 }
 
 async function levelMeter(onLevel) {
@@ -64,46 +46,6 @@ async function levelMeter(onLevel) {
   } catch (e) {
     return { stream: null, level: 0, close() {}, error: e };
   }
-}
-
-function listenDevice({ lang, onInterim, onLevel, onState, maxMs, silenceMs }) {
-  return new Promise(async (resolve, reject) => {
-    const rec = new SR();
-    rec.lang = LOCALE[lang] || 'en-IN';
-    rec.continuous = true;
-    rec.interimResults = true;
-    rec.maxAlternatives = 1;
-    let finalText = '', interim = '', done = false, silenceTimer, maxTimer, heard = false;
-    const meter = await levelMeter(onLevel);
-    const finish = (err) => {
-      if (done) return; done = true;
-      clearTimeout(silenceTimer); clearTimeout(maxTimer);
-      meter.close(); active = null; onState?.('idle');
-      try { rec.abort(); } catch {}
-      if (err && !heard) reject(err); else resolve((finalText + ' ' + interim).replace(/\s+/g, ' ').trim());
-    };
-    const armSilence = () => { clearTimeout(silenceTimer); silenceTimer = setTimeout(() => { try { rec.stop(); } catch {} setTimeout(() => finish(), 400); }, silenceMs); };
-    rec.onresult = (ev) => {
-      interim = '';
-      for (let i = ev.resultIndex; i < ev.results.length; i++) {
-        const r = ev.results[i];
-        if (r.isFinal) finalText += ' ' + r[0].transcript; else interim += r[0].transcript;
-      }
-      heard = true;
-      onInterim?.((finalText + ' ' + interim).replace(/\s+/g, ' ').trim());
-      armSilence();
-    };
-    rec.onerror = (ev) => { if (ev.error === 'no-speech' || ev.error === 'aborted') return finish(); finish(Object.assign(new Error(ev.error), { code: ev.error })); };
-    rec.onend = () => finish();
-    let started = false;
-    rec.onstart = rec.onaudiostart = () => { started = true; };
-    // Some embedded/headless browsers expose the API but never start; switch engines instead of hanging.
-    setTimeout(() => { if (!started && !done) finish(Object.assign(new Error('stalled'), { code: 'network' })); }, 2500);
-    active = { stop: () => { try { rec.stop(); } catch {} setTimeout(() => finish(), 500); } };
-    maxTimer = setTimeout(() => active?.stop(), maxMs);
-    silenceTimer = setTimeout(() => active?.stop(), 8000); // nothing said at all
-    try { rec.start(); onState?.('listening'); } catch (e) { finish(Object.assign(e, { code: 'start-failed' })); }
-  });
 }
 
 function listenGemini({ lang, onInterim, onLevel, onState, maxMs, silenceMs }) {
@@ -175,7 +117,8 @@ export async function speak(text, lang, { onStart } = {}) {
   if (!text) return;
   const pref = state.settings.tts;
   const voice = 'speechSynthesis' in window ? await deviceVoice(lang) : null;
-  const useGemini = state.health?.ai && navigator.onLine && (pref === 'gemini' || (pref === 'auto' && !voice));
+  // Gemini TTS whenever the server is reachable; the phone's voice only when it is not.
+  const useGemini = state.health?.ai && navigator.onLine;
   if (useGemini) {
     try {
       const blob = await api('/api/tts', { method: 'POST', json: { text, lang }, raw: true }).then((r) => r.blob());

@@ -29,14 +29,13 @@ from . import rules, store
 
 log = logging.getLogger("bolti.agent")
 
-API_KEY = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or ""
-USE_VERTEX = os.environ.get("GOOGLE_GENAI_USE_VERTEXAI", "").lower() in ("1", "true", "yes")
+# Gemini runs on Vertex AI only. The Google Cloud project decides whether it is on; no API keys are read.
+PROJECT = os.environ.get("GOOGLE_CLOUD_PROJECT", "").strip()
+LOCATION = os.environ.get("GOOGLE_CLOUD_LOCATION", "us-central1").strip()
 MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite")
 TTS_MODEL = os.environ.get("GEMINI_TTS_MODEL", "gemini-3.8-flash-lite-tts")
-ENABLED = bool(API_KEY) or USE_VERTEX
-if API_KEY:
-    os.environ.setdefault("GOOGLE_API_KEY", API_KEY)
-os.environ.setdefault("GOOGLE_GENAI_USE_VERTEXAI", "TRUE" if USE_VERTEX else "FALSE")
+ENABLED = bool(PROJECT)
+os.environ.setdefault("GOOGLE_GENAI_USE_VERTEXAI", "TRUE")
 
 LANG_NAMES = {"en": "English", "hi": "Hindi (Devanagari script)", "mr": "Marathi (Devanagari script)"}
 SymptomCode = Literal[tuple(rules.RULES["symptom_codes"].keys())]  # type: ignore[valid-type]
@@ -250,7 +249,7 @@ def _genai():
     global _client
     if _client is None:
         from google import genai
-        _client = genai.Client(vertexai=True) if USE_VERTEX and not API_KEY else genai.Client(api_key=API_KEY) if API_KEY else genai.Client()
+        _client = genai.Client(vertexai=True, project=PROJECT, location=LOCATION)
     return _client
 
 

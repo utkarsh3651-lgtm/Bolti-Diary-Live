@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Bolti Live (test)</title>
+</head>
+<body style="font-family: system-ui, sans-serif; max-width: 640px; margin: 24px auto; padding: 0 16px;">
+  <h2>Bolti Live: voice test</h2>
+  <p>Sign in to Bolti Diary first (open <a href="/">the app</a> and sign in as a worker), then come back here.</p>
+  <div id="host"></div>
+  <script type="module">
+    import { mountLive } from '/js/live.js';
+    mountLive(document.getElementById('host'));
+  </script>
+</body>
+</html>

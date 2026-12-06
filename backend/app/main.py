@@ -1,4 +1,4 @@
-"""Bolti Diary API + static web app. Runs with no keys; Gemini features switch on with GEMINI_API_KEY."""
+"""Bolti Diary API + static web app. Runs with no keys; Gemini (Vertex AI) features switch on with GOOGLE_CLOUD_PROJECT."""
 from __future__ import annotations
 
 import base64
@@ -14,12 +14,12 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Optional
 
-from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile, WebSocket
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
-from . import agent, fallback, ivr, reports, rules, seed, store
+from . import agent, fallback, ivr, live, reports, rules, seed, store
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
 log = logging.getLogger("bolti")
@@ -222,6 +222,78 @@ def save_visit(body: VisitIn, user: dict = Depends(worker_only)) -> dict:
 @app.get("/api/visits")
 def visits(user: dict = Depends(current_user)) -> list[dict]:
     return store.list_visits(user["id"] if user["role"] == "worker" else None)
+
+
+class PersonIn(BaseModel):
+    name: str = Field(..., max_length=80)
+    kind: str
+    address: Optional[str] = Field(None, max_length=160)
+    pregnancy_months: Optional[float] = Field(None, ge=0.5, le=9.5)
+    child_age_months: Optional[float] = Field(None, ge=0, le=60)
+    force: bool = False  # True only after the worker says the similar name is a different person
+    client_id: Optional[str] = Field(None, max_length=64)  # the phone's id for this change; a retry is applied once
+
+
+@app.post("/api/beneficiaries", status_code=201)
+def add_person(body: PersonIn, user: dict = Depends(worker_only)) -> dict:
+    try:
+        return store.add_beneficiary(user["id"], body.model_dump(), by=user["id"], force=body.force, client_id=body.client_id)
+    except store.Duplicate as e:
+        raise HTTPException(409, {"message": "similar names found",
+                                  "similar": [{"id": b["id"], "name": b["name"], "village": b["village"]} for b in e.similar]})
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+class PersonPatch(BaseModel):
+    name: Optional[str] = Field(None, max_length=80)
+    address: Optional[str] = Field(None, max_length=160)
+    base: Optional[dict] = None  # the values this phone last saw; a moved-on record is refused
+    client_id: Optional[str] = Field(None, max_length=64)
+
+
+@app.patch("/api/beneficiaries/{bid}")
+def edit_person(bid: str, body: PersonPatch, user: dict = Depends(worker_only)) -> dict:
+    data = body.model_dump(exclude_unset=True)
+    base, cid = data.pop("base", None), data.pop("client_id", None)
+    try:
+        out = store.update_beneficiary(user["id"], bid, data, by=user["id"], base=base, client_id=cid)
+    except store.Conflict as e:
+        raise HTTPException(409, {"message": "changed elsewhere", "conflicts": e.conflicts, "current": e.current})
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    if out is None:
+        raise HTTPException(404, "Not found.")
+    return out
+
+
+class RemoveIn(BaseModel):
+    reason: str
+    client_id: Optional[str] = Field(None, max_length=64)
+
+
+@app.post("/api/visits/{vid}/remove")
+def remove_visit(vid: str, body: RemoveIn, user: dict = Depends(worker_only)) -> dict:
+    try:
+        out = store.remove_visit(user["id"], vid, body.reason, by=user["id"], client_id=body.client_id)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    if out is None:
+        raise HTTPException(404, "Not found.")
+    return _phones(out)
+
+
+@app.post("/api/visits/{vid}/restore")
+def restore_visit(vid: str, user: dict = Depends(supervisor_only)) -> dict:
+    out = store.restore_visit(vid, by=user["id"])
+    if out is None:
+        raise HTTPException(404, "Not found.")
+    return _phones(out)
+
+
+@app.get("/api/removals")
+def removals(user: dict = Depends(supervisor_only)) -> list[dict]:
+    return store.list_removed()
 
 
 @app.get("/api/registers/{register}")
@@ -451,6 +523,25 @@ def demo_reset(user: dict = Depends(current_user)) -> dict:
 
 
 # ------------------------------------------------------------------ static
+
+@app.websocket("/api/live")
+async def live_socket(ws: WebSocket, token: str = "", mode: str = "ask") -> None:
+    # Browsers cannot set an Authorization header on a WebSocket, so the session token rides in
+    # the query string. Demo-only: move to a short-lived ticket before a real deployment.
+    try:
+        user = current_user(f"Bearer {token}")
+    except HTTPException:
+        await ws.close(code=4401)
+        return
+    if user["role"] != "worker":
+        await ws.close(code=4403)
+        return
+    if not live.enabled():
+        await ws.close(code=4503)
+        return
+    # "record" adds the write tools (propose only); "ask" stays read-only.
+    await live.relay(ws, user["id"], mode if mode in ("ask", "record") else "ask")
+
 
 @app.get("/sw.js")
 def service_worker() -> FileResponse:

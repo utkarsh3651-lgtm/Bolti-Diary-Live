@@ -46,7 +46,7 @@ CREATE TABLE IF NOT EXISTS users (
 CREATE TABLE IF NOT EXISTS beneficiaries (
   id TEXT PRIMARY KEY, worker_id TEXT, name TEXT, name_latin TEXT, kind TEXT, village TEXT, phone TEXT,
   husband TEXT, pregnancy_months REAL, months_recorded_on TEXT, child_age_months REAL,
-  last_visit_at TEXT, created_at TEXT);
+  last_visit_at TEXT, created_at TEXT, address TEXT);
 CREATE TABLE IF NOT EXISTS visits (
   id TEXT PRIMARY KEY, client_id TEXT UNIQUE, worker_id TEXT, beneficiary_id TEXT, transcript TEXT,
   language TEXT, fields TEXT, risk TEXT, source TEXT, created_at TEXT, synced_at TEXT);
@@ -57,6 +57,8 @@ CREATE TABLE IF NOT EXISTS alerts (
   id TEXT PRIMARY KEY, visit_id TEXT, worker_id TEXT, beneficiary_id TEXT, level TEXT, reasons TEXT,
   status TEXT, history TEXT, created_at TEXT, updated_at TEXT);
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS changes (
+  id TEXT PRIMARY KEY, worker_id TEXT, kind TEXT, target TEXT, detail TEXT, by TEXT, at TEXT);
 CREATE INDEX IF NOT EXISTS idx_visits_worker ON visits(worker_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_reg ON register_entries(register, worker_id, created_at);
 """
@@ -85,6 +87,21 @@ def db() -> sqlite3.Connection:
     if _db is None:
         _db = _conn()
         _db.executescript(SCHEMA)
+        # Databases created before addresses existed get the column added in place.
+        if "address" not in {r["name"] for r in _db.execute("PRAGMA table_info(beneficiaries)")}:
+            _db.execute("ALTER TABLE beneficiaries ADD COLUMN address TEXT")
+            _db.commit()
+        # Removed visits stay in the table, hidden from registers. Added in place for older databases.
+        have = {r["name"] for r in _db.execute("PRAGMA table_info(visits)")}
+        for col in ("removed_at", "removed_by", "removed_reason"):
+            if col not in have:
+                _db.execute(f"ALTER TABLE visits ADD COLUMN {col} TEXT")
+        if "version" not in {r["name"] for r in _db.execute("PRAGMA table_info(beneficiaries)")}:
+            _db.execute("ALTER TABLE beneficiaries ADD COLUMN version INTEGER DEFAULT 1")
+        if "client_id" not in {r["name"] for r in _db.execute("PRAGMA table_info(changes)")}:
+            _db.execute("ALTER TABLE changes ADD COLUMN client_id TEXT")
+        _db.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_changes_client ON changes(client_id)")
+        _db.commit()
     return _db
 
 
@@ -159,6 +176,8 @@ def find_beneficiary(worker_id: str, name: str | None, name_latin: str | None = 
     for b in cands:  # exact full name
         if {_norm(b["name"]), _norm(b["name_latin"])} & keys:
             return b
+    if any(len(k.split()) > 1 for k in keys):
+        return None  # a full name that did not match exactly is a different person, not a first-name match
     firsts = {k.split()[0] for k in keys}
     hits = [b for b in cands if {(_norm(b["name"]).split() or [""])[0], (_norm(b["name_latin"]).split() or [""])[0]} & firsts]
     return hits[0] if len(hits) == 1 else None
@@ -185,10 +204,12 @@ def _create_beneficiary(worker_id: str, fields: dict, when: datetime) -> dict:
         "name_latin": (fields.get("patient_name_latin") or fields.get("patient_name") or "").strip(),
         "kind": kind, "village": worker.get("village"), "phone": default_phone(), "husband": None,
         "pregnancy_months": None, "months_recorded_on": None, "child_age_months": None,
-        "last_visit_at": None, "created_at": iso(when),
+        "last_visit_at": None, "created_at": iso(when), "address": (fields.get("address") or "").strip() or None,
     }
-    db().execute("INSERT INTO beneficiaries VALUES (:id,:worker_id,:name,:name_latin,:kind,:village,:phone,:husband,"
-                 ":pregnancy_months,:months_recorded_on,:child_age_months,:last_visit_at,:created_at)", b)
+    db().execute("INSERT INTO beneficiaries (id,worker_id,name,name_latin,kind,village,phone,husband,pregnancy_months,"
+                 "months_recorded_on,child_age_months,last_visit_at,created_at,address) VALUES (:id,:worker_id,:name,"
+                 ":name_latin,:kind,:village,:phone,:husband,:pregnancy_months,:months_recorded_on,:child_age_months,"
+                 ":last_visit_at,:created_at,:address)", b)
     return b
 
 
@@ -240,7 +261,8 @@ def save_visit(worker_id: str, payload: dict, when: datetime | None = None) -> d
                      (*updates.values(), b["id"]))
 
         vid = "v_" + uuid.uuid4().hex[:12]
-        conn.execute("INSERT INTO visits VALUES (?,?,?,?,?,?,?,?,?,?,?)", (
+        conn.execute("INSERT INTO visits (id,client_id,worker_id,beneficiary_id,transcript,language,fields,risk,source,"
+                     "created_at,synced_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)", (
             vid, client_id, worker_id, b["id"], payload.get("transcript", ""), payload.get("language", "en-IN"),
             json.dumps(fields, ensure_ascii=False), json.dumps(risk, ensure_ascii=False),
             payload.get("source", "voice"), iso(when), iso()))
@@ -251,7 +273,10 @@ def save_visit(worker_id: str, payload: dict, when: datetime | None = None) -> d
                 json.dumps(data, ensure_ascii=False), iso(when)))
 
         name = b["name"]
-        reg("home_visit", {"name": name, "kind": kind, "summary": _summary(fields), "risk": risk["level"]})
+        reg("home_visit", {"name": name, "kind": kind, "summary": _summary(fields), "risk": risk["level"],
+                            "symptoms": fields.get("symptoms") or [], "systolic": fields.get("systolic"),
+                            "diastolic": fields.get("diastolic"), "pregnancy_months": fields.get("pregnancy_months"),
+                            "medicines": [{"name": m.get("name"), "quantity": m.get("quantity")} for m in (fields.get("medicines") or [])]})
         if kind == "pregnant" or fields.get("systolic") or fields.get("pregnancy_months"):
             reg("anc", {"name": name, "months": fields.get("pregnancy_months"),
                         "bp": f"{fields['systolic']}/{fields['diastolic']}" if fields.get("systolic") and fields.get("diastolic") else None,
@@ -288,7 +313,7 @@ def get_visit(vid: str) -> dict:
 
 
 def list_visits(worker_id: str | None = None, since: str | None = None, limit: int = 200) -> list[dict]:
-    q = "SELECT v.*, b.name AS beneficiary_name FROM visits v JOIN beneficiaries b ON b.id=v.beneficiary_id WHERE 1=1"
+    q = "SELECT v.*, b.name AS beneficiary_name FROM visits v JOIN beneficiaries b ON b.id=v.beneficiary_id WHERE v.removed_at IS NULL"
     args: list[Any] = []
     if worker_id:
         q += " AND v.worker_id=?"; args.append(worker_id)
@@ -299,7 +324,8 @@ def list_visits(worker_id: str | None = None, since: str | None = None, limit: i
 
 
 def list_register(register: str, worker_id: str | None = None, limit: int = 300) -> list[dict]:
-    q = "SELECT r.*, u.name AS worker_name FROM register_entries r JOIN users u ON u.id=r.worker_id WHERE register=?"
+    q = ("SELECT r.*, u.name AS worker_name FROM register_entries r JOIN users u ON u.id=r.worker_id WHERE register=? "
+         "AND r.visit_id IN (SELECT id FROM visits WHERE removed_at IS NULL)")
     args: list[Any] = [register]
     if worker_id:
         q += " AND r.worker_id=?"; args.append(worker_id)
@@ -309,10 +335,204 @@ def list_register(register: str, worker_id: str | None = None, limit: int = 300)
 
 # ---------------------------------------------------------------- alerts
 
+# ---------------------------------------------------------------- edits and removals
+# Voice and screens propose a change; the worker taps Save. Every change is logged in `changes`.
+# A removed visit is hidden, not erased: its register lines, alert and vitals drop out of lists,
+# while the row and its reason stay for the supervisor to see and restore.
+
+REMOVE_REASONS = ("mistake", "duplicate", "wrong_woman")
+EDITABLE = {"name": 80, "address": 160}
+
+
+def _clean(value: Any, limit: int) -> str:
+    return str(value or "").strip()[:limit]
+
+
+
+def _log_change(conn: sqlite3.Connection, worker_id: str, kind: str, target: str, detail: dict, by: str,
+                client_id: str | None = None) -> None:
+    conn.execute("INSERT INTO changes (id,worker_id,kind,target,detail,by,at,client_id) VALUES (?,?,?,?,?,?,?,?)", (
+        "c_" + uuid.uuid4().hex[:12], worker_id, kind, target, json.dumps(detail, ensure_ascii=False), by, iso(), client_id))
+
+
+def _seen(conn: sqlite3.Connection, client_id: str | None) -> str | None:
+    """Target of the change already applied under this client_id, or None. A retry from an offline phone changes nothing."""
+    if not client_id:
+        return None
+    r = conn.execute("SELECT target FROM changes WHERE client_id=?", (client_id,)).fetchone()
+    return r["target"] if r else None
+
+
+class Conflict(Exception):
+    """Someone changed a field since this phone last saw it. Nothing in the request is applied."""
+
+    def __init__(self, conflicts: list[dict], current: dict):
+        super().__init__("changed elsewhere")
+        self.conflicts = conflicts
+        self.current = current
+
+
+def similar_beneficiaries(worker_id: str, name: str | None) -> list[dict]:
+    """People on this worker's list who share the first word of the name, or contain it."""
+    key = _norm(name)
+    if not key:
+        return []
+    first = key.split()[0]
+    out = []
+    for b in list_beneficiaries(worker_id):
+        for cand in (_norm(b["name"]), _norm(b["name_latin"])):
+            if cand and (cand.split()[:1] == [first] or key in cand or cand in key):
+                out.append(b)
+                break
+    return out
+
+
+class Duplicate(Exception):
+    """The name looks like someone already on the list. Saved only when the worker says it is a new person."""
+
+    def __init__(self, similar: list[dict]):
+        super().__init__("similar names found")
+        self.similar = similar
+
+
+
+def add_beneficiary(worker_id: str, fields: dict, by: str, force: bool = False, client_id: str | None = None) -> dict | None:
+    name = _clean(fields.get("name"), EDITABLE["name"])
+    if not name:
+        raise ValueError("name is required")
+    kind = fields.get("kind")
+    if kind not in ("pregnant", "child"):
+        raise ValueError("kind must be pregnant or child")
+    address = _clean(fields.get("address"), EDITABLE["address"]) or None
+    with _lock:
+        seen = _seen(db(), client_id)
+    if seen:
+        return get_beneficiary(seen)
+    similar = similar_beneficiaries(worker_id, name)
+    if similar and not force:
+        raise Duplicate(similar)
+    with _lock:
+        conn = db()
+        seen = _seen(conn, client_id)  # checked again under the lock, so a concurrent retry adds no second person
+        if seen:
+            return get_beneficiary(seen)
+        when = now()
+        b = _create_beneficiary(worker_id, {"patient_name": name, "beneficiary_type": kind, "address": address}, when)
+        updates: dict[str, Any] = {}
+        if kind == "pregnant" and fields.get("pregnancy_months") is not None:
+            updates |= {"pregnancy_months": float(fields["pregnancy_months"]), "months_recorded_on": when.date().isoformat()}
+        if kind == "child" and fields.get("child_age_months") is not None:
+            updates["child_age_months"] = float(fields["child_age_months"])
+        if updates:
+            conn.execute("UPDATE beneficiaries SET " + ",".join(f"{k}=?" for k in updates) + " WHERE id=?",
+                         (*updates.values(), b["id"]))
+        _log_change(conn, worker_id, "add_person", b["id"], {"name": name, "kind": kind, "address": address}, by, client_id)
+        conn.commit()
+    return get_beneficiary(b["id"])
+
+
+
+def update_beneficiary(worker_id: str, bid: str, changes: dict, by: str, base: dict | None = None,
+                       client_id: str | None = None) -> dict | None:
+    """Change a name or address. `base` holds the values this phone last saw: if the record has moved on,
+    the whole change is refused with Conflict and nothing is written. Returns None if the person is not on this worker's list."""
+    with _lock:
+        conn = db()
+        seen = _seen(conn, client_id)
+        if seen:
+            return get_beneficiary(seen)
+        b = _row(conn.execute("SELECT * FROM beneficiaries WHERE id=? AND worker_id=?", (bid, worker_id)).fetchone())
+        if not b:
+            return None
+        applied: dict[str, dict] = {}
+        conflicts: list[dict] = []
+        for field, limit in EDITABLE.items():
+            if field not in changes:
+                continue
+            new = _clean(changes[field], limit) or None
+            if field == "name" and not new:
+                raise ValueError("name cannot be empty")
+            cur = b.get(field)
+            if new == cur:
+                continue  # already this value (for example, another phone made the same change)
+            if base is not None and field in base and (base[field] or None) != (cur or None):
+                conflicts.append({"field": field, "current": cur, "incoming": new, "base": base[field]})
+                continue
+            applied[field] = {"old": cur, "new": new}
+        if conflicts:
+            raise Conflict(conflicts, {f: b.get(f) for f in EDITABLE} | {"version": b.get("version")})
+        if applied:
+            conn.execute("UPDATE beneficiaries SET " + ",".join(f"{k}=?" for k in applied) +
+                         ", version=COALESCE(version,1)+1 WHERE id=?",
+                         (*[v["new"] for v in applied.values()], bid))
+        if applied or client_id:
+            _log_change(conn, worker_id, "edit_person", bid, applied, by, client_id)
+        conn.commit()
+    return get_beneficiary(bid)
+
+
+def _refresh_beneficiary(conn: sqlite3.Connection, bid: str) -> None:
+    """Match the beneficiary's last visit and pregnancy months to the visits that remain."""
+    rows = conn.execute("SELECT fields, created_at FROM visits WHERE beneficiary_id=? AND removed_at IS NULL "
+                        "ORDER BY created_at DESC", (bid,)).fetchall()
+    updates: dict[str, Any] = {"last_visit_at": rows[0]["created_at"] if rows else None,
+                               "pregnancy_months": None, "months_recorded_on": None}
+    for r in rows:
+        f = json.loads(r["fields"])
+        if f.get("pregnancy_months"):
+            updates |= {"pregnancy_months": f["pregnancy_months"], "months_recorded_on": r["created_at"][:10]}
+            break
+    conn.execute("UPDATE beneficiaries SET " + ",".join(f"{k}=?" for k in updates) + " WHERE id=?",
+                 (*updates.values(), bid))
+
+
+
+def remove_visit(worker_id: str, vid: str, reason: str, by: str, client_id: str | None = None) -> dict | None:
+    """Hide a visit from the registers and close its referral. Returns None if it is not this worker's live visit."""
+    if reason not in REMOVE_REASONS:
+        raise ValueError("reason must be one of: " + ", ".join(REMOVE_REASONS))
+    with _lock:
+        conn = db()
+        if _seen(conn, client_id):
+            return get_visit(vid)
+        v = _row(conn.execute("SELECT * FROM visits WHERE id=? AND worker_id=? AND removed_at IS NULL",
+                              (vid, worker_id)).fetchone())
+        if not v:
+            return None
+        conn.execute("UPDATE visits SET removed_at=?, removed_by=?, removed_reason=? WHERE id=?", (iso(), by, reason, vid))
+        _refresh_beneficiary(conn, v["beneficiary_id"])
+        _log_change(conn, worker_id, "remove_visit", vid, {"reason": reason, "beneficiary_id": v["beneficiary_id"]}, by, client_id)
+        conn.commit()
+    return get_visit(vid)
+
+
+def restore_visit(vid: str, by: str) -> dict | None:
+    with _lock:
+        conn = db()
+        v = _row(conn.execute("SELECT * FROM visits WHERE id=? AND removed_at IS NOT NULL", (vid,)).fetchone())
+        if not v:
+            return None
+        conn.execute("UPDATE visits SET removed_at=NULL, removed_by=NULL, removed_reason=NULL WHERE id=?", (vid,))
+        _refresh_beneficiary(conn, v["beneficiary_id"])
+        _log_change(conn, v["worker_id"], "restore_visit", vid, {}, by)
+        conn.commit()
+    return get_visit(vid)
+
+
+def list_removed(worker_id: str | None = None) -> list[dict]:
+    q = ("SELECT v.*, b.name AS beneficiary_name, u.name AS worker_name FROM visits v "
+         "JOIN beneficiaries b ON b.id=v.beneficiary_id JOIN users u ON u.id=v.worker_id WHERE v.removed_at IS NOT NULL")
+    args: list[Any] = []
+    if worker_id:
+        q += " AND v.worker_id=?"; args.append(worker_id)
+    q += " ORDER BY v.removed_at DESC"
+    return [_row(r) for r in db().execute(q, args).fetchall()]
+
+
 def list_alerts(worker_id: str | None = None, status: str | None = None) -> list[dict]:
     q = ("SELECT a.*, b.name AS beneficiary_name, b.phone AS beneficiary_phone, b.village, u.name AS worker_name, "
          "u.phone AS worker_phone, v.fields AS fields FROM alerts a JOIN beneficiaries b ON b.id=a.beneficiary_id "
-         "JOIN users u ON u.id=a.worker_id JOIN visits v ON v.id=a.visit_id WHERE 1=1")
+         "JOIN users u ON u.id=a.worker_id JOIN visits v ON v.id=a.visit_id WHERE v.removed_at IS NULL")
     args: list[Any] = []
     if worker_id:
         q += " AND a.worker_id=?"; args.append(worker_id)
@@ -375,11 +595,11 @@ def worker_stats(worker_id: str) -> dict:
 
     def entries_since(since: str) -> int:
         return db().execute("SELECT COUNT(*) FROM register_entries r JOIN visits v ON v.id=r.visit_id "
-                            "WHERE r.worker_id=? AND v.created_at>=? AND v.source NOT LIKE 'seed%'",
+                            "WHERE r.worker_id=? AND v.created_at>=? AND v.source NOT LIKE 'seed%' AND v.removed_at IS NULL",
                             (worker_id, since)).fetchone()[0]
 
     def visits_since(since: str) -> int:
-        return db().execute("SELECT COUNT(*) FROM visits WHERE worker_id=? AND created_at>=? AND source NOT LIKE 'seed%'",
+        return db().execute("SELECT COUNT(*) FROM visits WHERE worker_id=? AND created_at>=? AND source NOT LIKE 'seed%' AND removed_at IS NULL",
                             (worker_id, since)).fetchone()[0]
 
     e_today, e_week = entries_since(iso(start)), entries_since(week_start)
@@ -409,7 +629,8 @@ def reset() -> None:
 
 def bp_history(bid: str, before: str | None = None) -> list[dict]:
     """Earlier visits' vitals, oldest first."""
-    q = "SELECT fields, created_at FROM visits WHERE beneficiary_id=?" + (" AND created_at<?" if before else "") + " ORDER BY created_at"
+    q = ("SELECT fields, created_at FROM visits WHERE beneficiary_id=? AND removed_at IS NULL"
+         + (" AND created_at<?" if before else "") + " ORDER BY created_at")
     rows = db().execute(q, (bid, before) if before else (bid,)).fetchall()
     return [{**json.loads(r["fields"]), "at": r["created_at"]} for r in rows]
 

@@ -1,8 +1,9 @@
-import { api, ApiError, persist, queue, state, syncQueue } from './api.js';
+import { api, ApiError, decide, persist, queue, refusedItems, saveVisit, state, syncQueue, waitingCount } from './api.js';
 import { LANGS, getLang, medicineName, MEDICINE_NAMES, setLang, t } from './i18n.js';
 import { evaluate, evaluateWithHistory, loadRules, symptomLabel } from './rules.js';
 import { extractLocal } from './extract-local.js';
 import { isListening, listen, pickSttEngine, speak, stopListening, stopSpeaking } from './voice.js';
+import { mountLive } from './live.js';
 
 // ------------------------------------------------------------------ helpers
 const $ = (s, el = document) => el.querySelector(s);
@@ -76,7 +77,8 @@ window.addEventListener('hashchange', render);
 function renderShell(route) {
   const signedIn = !!state.token;
   $('#topbar').hidden = !signedIn;
-  $('#nav').hidden = !signedIn || ['record', 'confirm', 'saved', 'phone', 'mcp'].includes(route);
+  // The general Speak screen (#/record) keeps the bottom nav; a visit opened from a profile (#/record/<id>) does not.
+  $('#nav').hidden = !signedIn || (route === 'record' && location.hash.slice(2).includes('/')) || ['confirm', 'saved', 'phone', 'mcp'].includes(route);
   if (!signedIn) return;
   const sup = state.user.role === 'supervisor';
   const items = sup
@@ -93,14 +95,14 @@ function renderShell(route) {
 async function updateNet() {
   const chip = $('#netChip');
   if (!chip || !state.user) return;
-  const pending = state.user.role === 'worker' ? (await queue.all().catch(() => [])).length : 0;
+  const pending = state.user.role === 'worker' ? await waitingCount().catch(() => 0) : 0;
   const online = navigator.onLine;
   chip.className = `net ${online ? 'on' : 'off'} ${pending ? 'pending' : ''}`;
   chip.innerHTML = `${icon(online ? (pending ? 'cloud-upload' : 'wifi') : 'wifi-off')}<span>${pending ? t('pending', { n: pending }) : online ? t('online') : t('offline')}</span>`;
 }
 window.addEventListener('online', () => { updateNet(); syncQueue(); });
 window.addEventListener('offline', updateNet);
-window.addEventListener('bolti:queue', (e) => { updateNet(); if (e.detail.sent) { toast(t('synced', { n: e.detail.sent }), 'ok'); if (['home', 'registers'].includes(document.body.dataset.route)) render(); } });
+window.addEventListener('bolti:queue', (e) => { updateNet(); if (e.detail.sent) toast(t('synced', { n: e.detail.sent }), 'ok'); if (['home', 'registers'].includes(document.body.dataset.route)) render(); });
 window.addEventListener('bolti:signed-out', () => signOut());
 
 function signOut() {
@@ -132,8 +134,6 @@ function openSettings() {
   openSheet(`
     <h2 class="sheet-title">${t('settings')}</h2>
     <div class="set-row"><label>${t('language')}</label>${seg('lang', getLang(), LANGS)}</div>
-    <div class="set-row"><label>${t('voice_input')}</label>${seg('stt', s.stt, [['auto', t('auto')], ['device', t('device')], ['gemini', t('gemini')]])}</div>
-    <div class="set-row"><label>${t('voice_output')}</label>${seg('tts', s.tts, [['auto', t('auto')], ['device', t('device')], ['gemini', t('gemini')]])}</div>
     <label class="toggle"><input type="checkbox" data-toggle="autoReadback" ${s.autoReadback ? 'checked' : ''}><span>${t('auto_readback')}</span></label>
     <label class="toggle"><input type="checkbox" data-toggle="voiceConfirm" ${s.voiceConfirm ? 'checked' : ''}><span>${t('voice_confirm')}</span></label>
     <label class="toggle"><input type="checkbox" data-toggle="voiceOnly" ${s.voiceOnly ? 'checked' : ''}><span>${t('voice_only')}</span></label>
@@ -270,10 +270,44 @@ function riskReasons(reasons, level = 'refer') {
   return (reasons || []).filter((r) => !level || r.level === level).map((r) => r.text?.[getLang()] || r.text?.en).join(', ');
 }
 
+// Items the server refused (or a similar name, or a changed record). The worker decides; nothing is dropped silently.
+function refusedCard(items) {
+  if (!items.length) return '';
+  const label = (it) => it.label || it.fields?.patient_name || '—';
+  const reasonKey = (it) => (['conflict', 'similar'].includes(it.reason) ? it.reason : 'refused');
+  return `<section class="block refused">
+    <h2 class="block-title danger">${icon('triangle-alert')} ${esc(t('refused_title', { n: items.length }))}</h2>
+    ${items.map((it) => `<div class="refused-item" data-cid="${esc(it.client_id)}" data-store="${it.store}">
+      <b>${esc(label(it))}</b>
+      <p class="note">${esc(t('refused_' + reasonKey(it)))}</p>
+      ${it.reason === 'conflict' && it.conflicts?.[0] ? `<p class="note">${esc(t('refused_now', { v: it.conflicts[0].current || t('draft_not_recorded') }))}</p>` : ''}
+      <div class="refused-actions">
+        ${it.reason === 'conflict' ? `<button class="btn small" data-act="keep_mine">${esc(t('act_keep_mine'))}</button><button class="btn ghost small" data-act="use_theirs">${esc(t('act_use_theirs'))}</button>` : ''}
+        ${it.reason === 'similar' ? `<button class="btn small" data-act="keep_new">${esc(t('act_keep_new'))}</button>` : ''}
+        ${it.reason !== 'conflict' && it.reason !== 'similar' ? `<button class="btn small" data-act="retry">${esc(t('act_retry'))}</button>` : ''}
+        <button class="btn ghost small" data-act="discard">${esc(t('act_discard'))}</button>
+      </div></div>`).join('')}
+  </section>`;
+}
+
+document.addEventListener('click', async (e) => {
+  const b = e.target.closest('.refused-item [data-act]');
+  if (!b) return;
+  const card = b.closest('.refused-item');
+  const item = (await refusedItems().catch(() => [])).find((x) => x.client_id === card.dataset.cid && x.store === card.dataset.store);
+  if (item) {
+    b.disabled = true;
+    await decide(item, b.dataset.act);
+    if (b.dataset.act !== 'discard' && b.dataset.act !== 'use_theirs') syncQueue();
+  }
+  render();
+});
+
 async function viewHome(query, alive) {
   const data = await api('/api/home', { cache: true });
   if (!alive()) return;
-  const pending = await queue.all().catch(() => []);
+  const pending = (await queue.all().catch(() => [])).filter((v) => v.status !== 'rejected');
+  const refused = state.user.role === 'worker' ? await refusedItems().catch(() => []) : [];
   const s = data.stats;
   view().innerHTML = `
     <section class="hello">
@@ -303,7 +337,7 @@ async function viewHome(query, alive) {
 
     ${data.alerts.length ? `<section class="block">
       <h2 class="block-title danger">${icon('triangle-alert')} ${t('urgent_title')}</h2>
-      ${data.alerts.map((a) => `<a class="row urgent" href="#/b/${a.beneficiary_id}">
+      ${groupByWoman(data.alerts).map(([a]) => `<a class="row urgent" href="#/b/${a.beneficiary_id}">
         <span class="avatar">${esc(initials(a.beneficiary_name))}</span>
         <span class="row-text"><strong>${esc(a.beneficiary_name)}</strong><span>${esc(riskReasons(a.reasons))}</span></span>
         <span class="pill ${a.status}">${t('status_' + a.status)}</span></a>`).join('')}
@@ -332,6 +366,7 @@ async function viewHome(query, alive) {
 
     <section class="block">
       <h2 class="block-title">${icon('history')} ${t('recent_title')}</h2>
+      ${refusedCard(refused)}
       ${pending.map((v) => `<div class="row"><span class="avatar">${esc(initials(v.fields.patient_name))}</span><span class="row-text"><strong>${esc(v.fields.patient_name || '—')}</strong><span>${icon('cloud-upload', 'tiny')} ${t('pending', { n: 1 })}</span></span></div>`).join('')}
       ${data.recent.length || pending.length ? data.recent.map((v) => `<a class="row" href="#/b/${v.beneficiary_id}">
         <span class="avatar">${esc(initials(v.beneficiary_name))}</span>
@@ -450,7 +485,13 @@ async function viewRecord(bid, query, alive) {
   draft.clear();
   view().innerHTML = `
     <section class="record">
-      <header class="sub-head"><a class="icon-btn" href="#/home" aria-label="${t('back')}">${icon('arrow-left')}</a><h1>${esc(forced ? t('rec_for', { name: forced.name }) : t('rec_title'))}</h1></header>
+      <header class="sub-head">${forced ? `<a class="icon-btn" href="#/home" aria-label="${t('back')}">${icon('arrow-left')}</a>` : ''}<h1>${esc(forced ? t('rec_for', { name: forced.name }) : t('speak_title'))}</h1></header>
+      ${forced ? '' : `<section class="bolti-section" aria-labelledby="boltiTitle">
+        <h2 class="bolti-title" id="boltiTitle">${t('bolti_title')}</h2>
+        <p class="hint">${t('bolti_hint')}</p>
+        <div id="boltiMount" class="live-mount"></div>
+      </section>`}
+      <div id="legacyRecord" ${forced ? '' : 'hidden'}>
       ${micMarkup()}
       ${state.settings.voiceOnly ? `<p class="voice-hint">${t('voice_hint')}</p><button class="btn ghost small" id="showType" type="button">${icon('keyboard')} ${t('type_instead')}</button>` : ''}
       <div class="note-wrap" id="noteWrap" ${state.settings.voiceOnly ? 'hidden' : ''}>
@@ -459,7 +500,10 @@ async function viewRecord(bid, query, alive) {
       </div>
       <button class="btn primary wide" id="goBtn" disabled>${icon('clipboard-list')} ${t('rec_continue')}</button>
       ${pickSttEngine() === 'none' ? `<p class="engine-note">${esc(t('no_stt'))}</p>` : ''}
+      </div>
     </section>`;
+  // The general Speak screen is Bolti (voice, with Boliye edits). A visit opened from a profile keeps the note flow.
+  if (!forced) mountLive($('#boltiMount'), { mode: 'record' });
   const note = $('#note'), goBtn = $('#goBtn'), example = $('#example');
   if (state.settings.voiceOnly) goBtn.hidden = true;
   $('#showType')?.addEventListener('click', () => { $('#noteWrap').hidden = false; goBtn.hidden = false; $('#showType').hidden = true; note.focus(); });
@@ -642,12 +686,13 @@ async function viewConfirm(query, alive) {
       fields: d.fields, beneficiary_id: d.match?.id || null, recorded_at: new Date().toISOString(), source: d.source === 'gemini' ? 'voice+gemini' : 'voice+rules' };
     let result;
     try {
-      const v = await api('/api/visits', { method: 'POST', json: payload });
+      const saved = await saveVisit(payload);
+      if (saved.queued) throw Object.assign(new Error('queued'), { status: 0 });
+      const v = saved.visit;
       result = { offline: false, name: v.beneficiary_name, registers: v.registers, risk: v.risk, beneficiary_id: v.beneficiary_id,
         phone: v.beneficiary_phone, village: v.village, months: d.fields.pregnancy_months, when: v.created_at, minutes_saved: v.minutes_saved };
     } catch (e) {
       if (e.status && e.status !== 0 && e.status < 500) { busy = false; btn.disabled = false; btn.innerHTML = `${icon('check')} ${t('confirm_save')}`; return toast(e.message, 'warn'); }
-      await queue.add(payload);
       const regs = ['home_visit'];
       if (d.fields.beneficiary_type === 'pregnant' || d.fields.systolic) regs.push('anc');
       if ((d.fields.medicines || []).length) regs.push('medicine');
@@ -760,8 +805,19 @@ async function viewSaved(query, alive) {
 }
 
 // ------------------------------------------------------------------ registers
+// Builds the visit line in the worker's language from structured data; older rows fall back to the stored English summary.
+function visitSummary(d) {
+  if (!d.symptoms && !d.medicines && !d.systolic && !d.pregnancy_months) return d.summary || '';
+  const lang = getLang(), parts = [];
+  if (d.pregnancy_months) parts.push(`${d.pregnancy_months} · ${t('col_months')}`);
+  if (d.systolic) parts.push(`${t('draft_bp')} ${d.systolic}/${d.diastolic ?? ''}`);
+  (d.symptoms || []).forEach((c) => parts.push(symptomLabel(c, lang)));
+  (d.medicines || []).forEach((m) => parts.push(`${medicineName(m.name)}${m.quantity ? ` ×${m.quantity}` : ''}`));
+  return parts.join(', ') || d.summary || '';
+}
+
 const REG_COLS = {
-  home_visit: [['col_name', (d) => d.name], ['col_summary', (d) => d.summary], ['col_risk', (d) => d.risk && d.risk !== 'none' ? `<i class="dot ${d.risk}"></i>` : '', true]],
+  home_visit: [['col_name', (d) => d.name], ['col_summary', (d) => visitSummary(d)], ['col_risk', (d) => d.risk && d.risk !== 'none' ? `<i class="dot ${d.risk}"></i>` : '', true]],
   anc: [['col_name', (d) => d.name], ['col_months', (d) => d.months ?? '—'], ['col_bp', (d) => d.bp ?? '—'], ['col_weight', (d) => d.weight_kg ?? '—'], ['col_hb', (d) => d.hemoglobin ?? '—'], ['col_symptoms', (d) => (d.symptoms || []).map((c) => symptomLabel(c, getLang())).join(', ') || '—'], ['col_risk', (d) => d.risk && d.risk !== 'none' ? `<i class="dot ${d.risk}"></i>` : '', true]],
   medicine: [['col_name', (d) => d.name], ['col_medicine', (d) => medicineName(d.medicine)], ['col_qty', (d) => d.quantity ?? '—']],
   child_growth: [['col_name', (d) => d.name], ['col_age', (d) => d.age_months ?? '—'], ['col_weight', (d) => d.weight_kg ?? '—'], ['col_muac', (d) => d.muac_cm ?? '—'], ['col_risk', (d) => d.risk && d.risk !== 'none' ? `<i class="dot ${d.risk}"></i>` : '', true]],
@@ -775,7 +831,16 @@ async function viewRegisters(name = 'home_visit', query, alive) {
   const rows = await api(`/api/registers/${name}`, { cache: true });
   if (!alive()) return;
   const sup = state.user.role === 'supervisor';
-  const cols = [['col_date', (d, r) => fmtDate(r.created_at)], ...(sup ? [['col_worker', (d, r) => r.worker_name]] : []), ...REG_COLS[name]];
+  const cols = [['col_date', (d, r) => fmtDate(r.created_at, { day: '2-digit', month: '2-digit' })], ...(sup ? [['col_worker', (d, r) => r.worker_name]] : []), ...REG_COLS[name]];
+  // Phone-first list: one card per entry. The table stays for printing and CSV.
+  const cardOf = (r) => {
+    const pick = (key, html) => { const c = cols.find(([k]) => k === key); if (!c) return ''; const v = c[1](r.data, r); return html ? v : esc(String(v ?? '')); };
+    const rest = cols.filter(([k]) => !['col_date', 'col_name', 'col_risk', 'col_worker'].includes(k));
+    return `<li class="reg-card" data-b="${r.beneficiary_id}"><div class="reg-card-main"><b>${pick('col_name')}</b>
+      <small>${esc(fmtDate(r.created_at, { day: '2-digit', month: '2-digit' }))}${sup ? ` · ${esc(String(r.worker_name ?? ''))}` : ''}</small>
+      <span class="reg-card-text">${rest.map(([, fn, html]) => html ? fn(r.data, r) : esc(String(fn(r.data, r) ?? ''))).join(' · ')}</span></div>
+      <span class="reg-card-risk">${pick('col_risk', true)}</span></li>`;
+  };
   view().innerHTML = `
     <section class="registers">
       <header class="page-head"><h1>${t('reg_title')}</h1>
@@ -783,14 +848,14 @@ async function viewRegisters(name = 'home_visit', query, alive) {
       <nav class="tabs" aria-label="${t('reg_title')}">${[...Object.keys(REG_COLS), 'hmis'].map((r) => `<a href="#/registers/${r}" class="${r === name ? 'on' : ''}" ${r === name ? 'aria-current="page"' : ''}>${t('reg_' + r)}</a>`).join('')}</nav>
       <div class="book">
         <h2 class="book-title">${t('reg_' + name)} <span>${rows.length}</span></h2>
-        ${rows.length ? `<div class="table-wrap"><table class="ledger-table"><thead><tr><th class="sn">#</th>${cols.map(([c]) => `<th>${t(c)}</th>`).join('')}</tr></thead>
+        ${rows.length ? `<ul class="reg-cards">${rows.map(cardOf).join('')}</ul><div class="table-wrap reg-table"><table class="ledger-table"><thead><tr><th class="sn">#</th>${cols.map(([c]) => `<th>${t(c)}</th>`).join('')}</tr></thead>
         <tbody>${rows.map((r, i) => `<tr data-b="${r.beneficiary_id}"><td class="sn">${rows.length - i}</td>${cols.map(([, fn, html]) => `<td>${html ? fn(r.data, r) : esc(fn(r.data, r))}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`
         : `<p class="empty-line">${t('reg_empty')}</p>`}
       </div>
     </section>`;
   $('.tabs .on')?.scrollIntoView({ inline: 'center', block: 'nearest' });
   view().addEventListener('click', async (e) => {
-    const tr = e.target.closest('tr[data-b]');
+    const tr = e.target.closest('[data-b]');
     if (tr) return go('b/' + tr.dataset.b);
     const act = e.target.closest('[data-act]')?.dataset.act;
     if (act === 'print') window.print();
@@ -818,9 +883,9 @@ async function viewHmis(query, alive) {
       <nav class="tabs" aria-label="${t('reg_title')}">${[...Object.keys(REG_COLS), 'hmis'].map((r) => `<a href="#/registers/${r}" class="${r === 'hmis' ? 'on' : ''}" ${r === 'hmis' ? 'aria-current="page"' : ''}>${t('reg_' + r)}</a>`).join('')}</nav>
       <div class="book">
         <h2 class="book-title">${t('hmis_title')} <span>${esc(rep.month)}</span></h2>
-        <label class="month-pick">${t('hmis_month')} <input type="month" id="hmisMonth" value="${esc(rep.month)}"></label>
+        <label class="month-pick">${t('hmis_month')} <input type="month" id="hmisMonth" lang="${L}" value="${esc(rep.month)}"></label>
         <div class="table-wrap"><table class="ledger-table hmis"><thead><tr><th>${t('hmis_item')}</th><th class="num-col">${t('hmis_value')}</th></tr></thead><tbody>
-        ${rep.items.map((it) => { const head = it.section !== sec ? `<tr class="sec"><td colspan="2">${esc(it.section_label)}</td></tr>` : ''; sec = it.section; return `${head}<tr><td>${esc(it.label[L] || it.label.en)}</td><td class="num-col"><b>${it.value}</b></td></tr>`; }).join('')}
+        ${rep.items.map((it) => { const head = it.section !== sec ? `<tr class="sec"><td colspan="2">${esc(it.section_label_i18n?.[L] || it.section_label)}</td></tr>` : ''; sec = it.section; return `${head}<tr><td>${esc(it.label[L] || it.label.en)}</td><td class="num-col"><b>${it.value}</b></td></tr>`; }).join('')}
         </tbody></table></div>
         <p class="fine">${t('hmis_note')}</p>
       </div>
@@ -946,8 +1011,8 @@ function bpChart(visits) {
   const line = (k) => pts.map((p, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(p.fields[k]).toFixed(1)}`).join(' ');
   return `<figure class="chart"><figcaption>${t('profile_bp')}</figcaption><svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${t('profile_bp')}">
     <rect x="${P}" y="${y(140)}" width="${W - 2 * P}" height="${y(90) - y(140)}" class="band"/>
-    <line x1="${P}" x2="${W - P}" y1="${y(140)}" y2="${y(140)}" class="limit"/><text x="${W - P}" y="${y(140) - 4}" class="lbl" text-anchor="end">140</text>
-    <line x1="${P}" x2="${W - P}" y1="${y(90)}" y2="${y(90)}" class="limit"/><text x="${W - P}" y="${y(90) - 4}" class="lbl" text-anchor="end">90</text>
+    <line x1="${P}" x2="${W - P}" y1="${y(140)}" y2="${y(140)}" class="limit"/><text x="${W - P + 3}" y="${y(140) + 4}" class="lbl" text-anchor="start">140</text>
+    <line x1="${P}" x2="${W - P}" y1="${y(90)}" y2="${y(90)}" class="limit"/><text x="${W - P + 3}" y="${y(90) + 4}" class="lbl" text-anchor="start">90</text>
     <path d="${line('systolic')}" class="sys"/><path d="${line('diastolic')}" class="dia"/>
     ${pts.map((p, i) => `<circle cx="${x(i)}" cy="${y(p.fields.systolic)}" r="3.5" class="sys-pt ${p.fields.systolic >= 140 ? 'hi' : ''}"/><circle cx="${x(i)}" cy="${y(p.fields.diastolic)}" r="3" class="dia-pt"/><text x="${x(i)}" y="${H - 4}" class="lbl" text-anchor="middle">${esc(fmtDate(p.created_at, { day: 'numeric', month: 'numeric' }))}</text>`).join('')}
   </svg></figure>`;
@@ -970,7 +1035,7 @@ async function viewProfile(id, query, alive) {
         ${b.phone ? `<a class="btn ghost" href="tel:${esc(b.phone)}">${icon('phone')} ${t('call')}</a>` : ''}
         ${b.kind === 'pregnant' ? `<a class="btn ghost" href="#/mcp/${b.id}">${icon('clipboard-list')} ${t('mcp_btn')}</a>` : ''}
       </div>
-      ${b.alerts.filter((a) => a.status !== 'resolved').map((a) => `<div class="risk refer compact"><strong>${t('risk_refer_title')}</strong><p>${esc(riskReasons(a.reasons))}</p><span class="pill ${a.status}">${t('status_' + a.status)}</span></div>`).join('')}
+      ${((open) => open.slice(0, 1).map((a) => `<div class="risk refer compact"><strong>${t('risk_refer_title')}</strong><p>${esc(riskReasons(a.reasons))}</p><span class="pill ${a.status}">${t('status_' + a.status)}</span></div>`).join('') + (open.length > 1 ? `<p class="note earlier">${esc(t('alerts_earlier', { n: open.length - 1 }))}</p>` : ''))(b.alerts.filter((a) => a.status !== 'resolved'))}
       ${(b.care_gaps || []).length ? `<div class="gap-card"><strong>${icon('activity', 'tiny')} ${t('gaps_title')}</strong>${b.care_gaps.map((x) => `<span class="gap ${x.code}">${icon(gapIcon(x.code), 'tiny')} ${esc(gapText(x))}</span>`).join('')}</div>` : ''}
       ${bpChart(b.visits)}
       <h3 class="block-title">${icon('history')} ${t('profile_visits')}</h3>
@@ -984,46 +1049,29 @@ async function viewProfile(id, query, alive) {
 
 // ------------------------------------------------------------------ ask (voice questions)
 const thread = [];
+// The Ask screen is voice-only: Gemini Live answers from the worker's records (see live.js).
 async function viewAsk(query, alive) {
-  const suggestions = ['ask_s1', 'ask_s2', 'ask_s3', 'ask_s4'].map((k) => t(k));
   view().innerHTML = `
-    <section class="ask">
+    <section class="ask ask-live">
       <header class="page-head"><h1>${t('ask_title')}</h1></header>
-      <div class="thread" id="thread" aria-live="polite">
-        ${thread.length ? '' : `<div class="ask-intro"><p>${t('ask_hint')}</p><div class="chips">${suggestions.map((s) => `<button class="chip-btn" data-q="${esc(s)}">${esc(s)}</button>`).join('')}</div></div>`}
+      <div id="liveMount" class="live-mount"></div>
+      <div class="ask-examples">
+        <p class="section-title">${t('ask_try')}</p>
+        ${[1, 2, 3, 4].map((i) => `<button type="button" class="ask-chip" data-q="${esc(t('ask_s' + i))}">${esc(t('ask_s' + i))}</button>`).join('')}
       </div>
-      <div class="ask-bar">
-        <form id="askForm"><input class="input" id="q" placeholder="${esc(t('ask_ph'))}" autocomplete="off" aria-label="${esc(t('ask_ph'))}"><button class="icon-btn solid" aria-label="${t('ask_send')}">${icon('send')}</button></form>
-        ${micMarkup()}
-      </div>
+      <div id="askAnswer" class="ask-answer" aria-live="polite"></div>
     </section>`;
-  const box = $('#thread');
-  const draw = () => {
-    if (!thread.length) return;
-    box.innerHTML = thread.map((m) => `<div class="msg ${m.role}">${m.pending ? `<span class="spinner"></span> ${t('thinking')}` : esc(m.text)}${m.role === 'bot' && !m.pending ? `<button class="say" data-say="${esc(m.text)}" aria-label="${t('readback_play')}">${icon('volume-2')}</button>` : ''}</div>`).join('');
-    box.scrollTop = box.scrollHeight; window.scrollTo(0, document.body.scrollHeight);
-  };
-  draw();
-  const askQ = async (q) => {
-    q = q.trim(); if (!q) return;
-    thread.push({ role: 'me', text: q }, { role: 'bot', pending: true });
-    draw();
+  mountLive($('#liveMount'));
+  // Example questions go to the same records-based answer service as the voice screen, and the answer shows as a card.
+  $('.ask-examples').addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-q]'); if (!b) return;
+    const out = $('#askAnswer');
+    out.innerHTML = `<p class="ask-thinking">${esc(t('thinking'))}</p>`;
     try {
-      const { answer } = await api('/api/ask', { method: 'POST', json: { question: q, lang: getLang() } });
-      thread[thread.length - 1] = { role: 'bot', text: answer };
-      draw();
-      if (alive()) speak(answer, getLang());
-    } catch (e) {
-      thread[thread.length - 1] = { role: 'bot', text: e.status === 0 ? t('offline_action') : t('error_generic') };
-      draw();
-    }
-  };
-  $('#askForm').onsubmit = (e) => { e.preventDefault(); const v = $('#q').value; $('#q').value = ''; askQ(v); };
-  view().addEventListener('click', (e) => {
-    const s = e.target.closest('[data-q]'); if (s) askQ(s.dataset.q);
-    const say = e.target.closest('[data-say]'); if (say) speak(say.dataset.say, getLang());
+      const res = await api('/api/ask', { method: 'POST', json: { question: b.dataset.q, lang: getLang() } });
+      out.innerHTML = `<div class="ask-card"><b>${esc(b.dataset.q)}</b><p>${esc(res.answer)}</p></div>`;
+    } catch { out.innerHTML = `<p class="ask-thinking">${esc(t('live_lookup_fail'))}</p>`; }
   });
-  bindMic({ short: true, onText: (x) => { $('#q').value = x; }, onFinal: (x) => { $('#q').value = ''; askQ(x); } });
 }
 
 // ------------------------------------------------------------------ alerts (worker) & supervisor
@@ -1066,13 +1114,19 @@ function bindAlertActions(rerender) {
   });
 }
 
+function groupByWoman(list) {
+  const groups = new Map();
+  [...list].sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || ''))).forEach((a) => groups.set(a.beneficiary_id, [...(groups.get(a.beneficiary_id) || []), a]));
+  return [...groups.values()];
+}
+
 async function viewAlerts(query, alive) {
   const [alerts, home] = await Promise.all([api('/api/alerts', { cache: true }), api('/api/home', { cache: true }).catch(() => ({}))]);
   if (!alive()) return;
   const supervisor = home.supervisor;
   const active = alerts.filter((a) => a.status !== 'resolved');
   view().innerHTML = `<section class="alerts"><header class="page-head"><h1>${t('alerts_title')}</h1></header>
-    ${active.length ? active.map((a) => alertCard(a, { supervisor })).join('') : `<div class="empty">${icon('shield-check')}<p>${t('no_alerts')}</p></div>`}
+    ${active.length ? groupByWoman(active).map((g) => alertCard(g[0], { supervisor }) + (g.length > 1 ? `<p class="note earlier">${esc(t('alerts_earlier', { n: g.length - 1 }))}</p>` : '')).join('') : `<div class="empty">${icon('shield-check')}<p>${t('no_alerts')}</p></div>`}
     ${alerts.length > active.length ? `<h3 class="block-title">${t('status_resolved')}</h3>${alerts.filter((a) => a.status === 'resolved').map((a) => alertCard(a)).join('')}` : ''}</section>`;
   bindAlertActions(render);
 }
@@ -1095,7 +1149,7 @@ async function viewSupervisor(query, alive) {
       </section>
       ${insightsBlock(data.insights)}
       <div class="filters" role="tablist">${[['active', 'filter_active'], ['all', 'filter_all'], ['resolved', 'filter_resolved']].map(([v, k]) => `<button role="tab" aria-selected="${supFilter === v}" class="${supFilter === v ? 'on' : ''}" data-filter="${v}">${t(k)}</button>`).join('')}</div>
-      ${list.length ? list.map((a) => alertCard(a, { sup: true })).join('') : `<div class="empty">${icon('shield-check')}<p>${t('sup_empty')}</p></div>`}
+      ${list.length ? groupByWoman(list).map((g) => alertCard(g[0], { sup: true }) + (g.length > 1 ? `<p class="note earlier">${esc(t('alerts_earlier', { n: g.length - 1 }))}</p>` : '')).join('') : `<div class="empty">${icon('shield-check')}<p>${t('sup_empty')}</p></div>`}
     </section>`;
   view().addEventListener('click', (e) => { const f = e.target.closest('[data-filter]'); if (f) { supFilter = f.dataset.filter; render(); } });
   bindAlertActions(render);

@@ -53,6 +53,12 @@ ITEMS = [
     ("home_visits", "activity", "Home visits recorded", "दर्ज घर-भेंट", "नोंदलेल्या गृहभेटी"),
 ]
 SECTIONS = {"anc": "Ante-natal care", "referral": "Referral", "child": "Child health & nutrition", "activity": "Worker activity"}
+SECTIONS_I18N = {
+    "anc": {"en": "Ante-natal care", "hi": "प्रसव-पूर्व देखभाल", "mr": "प्रसूतीपूर्व काळजी"},
+    "referral": {"en": "Referral", "hi": "रेफरल", "mr": "रेफरल"},
+    "child": {"en": "Child health & nutrition", "hi": "बच्चों का स्वास्थ्य और पोषण", "mr": "बालआरोग्य व पोषण"},
+    "activity": {"en": "Worker activity", "hi": "कार्यकर्ता की गतिविधि", "mr": "कार्यकर्ता उपक्रम"},
+}
 
 
 def hmis_month(worker_id: str | None, month: str | None = None) -> dict:
@@ -105,7 +111,7 @@ def hmis_month(worker_id: str | None, month: str | None = None) -> dict:
         "children_mam": sum(1 for x in muac.values() if 11.5 <= x < 12.5),
         "home_visits": len(inm),
     }
-    items = [{"code": c, "section": sec, "section_label": SECTIONS[sec], "label": {"en": en, "hi": hi, "mr": mr}, "value": values[c]}
+    items = [{"code": c, "section": sec, "section_label": SECTIONS[sec], "section_label_i18n": SECTIONS_I18N[sec], "label": {"en": en, "hi": hi, "mr": mr}, "value": values[c]}
              for c, sec, en, hi, mr in ITEMS]
     return {"month": month, "from": start[:10], "to": end[:10], "items": items,
             "note": "HMIS-style monthly summary generated from voice-recorded visits. Item numbering differs by state "
