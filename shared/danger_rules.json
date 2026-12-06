@@ -1,0 +1,61 @@
+{
+  "version": "2026-11-30",
+  "note": "Fixed, rule-based danger-sign thresholds. These rules only flag cases for same-day PHC referral; they do not diagnose. Source: MoHFW MCP card / ASHA module danger signs. Thresholds must be reviewed by the district clinical team before field use.",
+  "symptom_codes": {
+    "swelling_feet": { "en": "Swelling in feet", "hi": "पैरों में सूजन", "mr": "पायांना सूज" },
+    "swelling_face_hands": { "en": "Swelling of face or hands", "hi": "चेहरे या हाथों में सूजन", "mr": "चेहरा किंवा हातांना सूज" },
+    "severe_headache": { "en": "Severe headache", "hi": "तेज़ सिरदर्द", "mr": "तीव्र डोकेदुखी" },
+    "headache": { "en": "Headache", "hi": "सिरदर्द", "mr": "डोकेदुखी" },
+    "blurred_vision": { "en": "Blurred vision", "hi": "धुंधला दिखना", "mr": "अंधुक दिसणे" },
+    "bleeding": { "en": "Vaginal bleeding", "hi": "खून आना", "mr": "रक्तस्राव" },
+    "convulsions": { "en": "Convulsions / fits", "hi": "दौरे / झटके", "mr": "झटके / आकडी" },
+    "high_fever": { "en": "High fever", "hi": "तेज़ बुखार", "mr": "जास्त ताप" },
+    "fever": { "en": "Fever", "hi": "बुखार", "mr": "ताप" },
+    "severe_abdominal_pain": { "en": "Severe abdominal pain", "hi": "पेट में तेज़ दर्द", "mr": "पोटात तीव्र वेदना" },
+    "reduced_fetal_movement": { "en": "Reduced baby movement", "hi": "बच्चे का हिलना कम", "mr": "बाळाची हालचाल कमी" },
+    "leaking_fluid": { "en": "Leaking water", "hi": "पानी आना", "mr": "पाणी जाणे" },
+    "breathlessness": { "en": "Breathlessness", "hi": "सांस फूलना", "mr": "दम लागणे" },
+    "vomiting": { "en": "Vomiting", "hi": "उल्टी", "mr": "उलटी" },
+    "weakness": { "en": "Weakness / tiredness", "hi": "कमज़ोरी", "mr": "अशक्तपणा" },
+    "dizziness": { "en": "Dizziness", "hi": "चक्कर आना", "mr": "चक्कर येणे" },
+    "diarrhoea": { "en": "Diarrhoea", "hi": "दस्त", "mr": "जुलाब" },
+    "cough": { "en": "Cough", "hi": "खांसी", "mr": "खोकला" },
+    "fast_breathing": { "en": "Fast breathing", "hi": "तेज़ सांस", "mr": "जलद श्वास" },
+    "not_feeding": { "en": "Not feeding", "hi": "दूध न पीना", "mr": "दूध न पिणे" },
+    "lethargy": { "en": "Very sleepy / unconscious", "hi": "बहुत सुस्त / बेहोश", "mr": "खूप सुस्त / बेशुद्ध" },
+    "other": { "en": "Other", "hi": "अन्य", "mr": "इतर" }
+  },
+  "refer_today_symptoms": [
+    "swelling_face_hands",
+    "severe_headache",
+    "blurred_vision",
+    "bleeding",
+    "convulsions",
+    "high_fever",
+    "severe_abdominal_pain",
+    "reduced_fetal_movement",
+    "leaking_fluid",
+    "breathlessness",
+    "fast_breathing",
+    "not_feeding",
+    "lethargy"
+  ],
+  "watch_symptoms": ["swelling_feet", "headache", "fever", "vomiting", "dizziness", "diarrhoea", "weakness"],
+  "thresholds": {
+    "bp_refer_systolic": 140,
+    "bp_refer_diastolic": 90,
+    "bp_critical_systolic": 160,
+    "bp_critical_diastolic": 110,
+    "hb_refer_below": 7,
+    "hb_watch_below": 10,
+    "muac_refer_below_cm": 11.5,
+    "muac_watch_below_cm": 12.5
+  },
+  "combinations": [
+    {
+      "id": "preeclampsia_pattern",
+      "when_bp_high_and_any": ["swelling_feet", "swelling_face_hands", "headache", "severe_headache", "blurred_vision"],
+      "label": { "en": "High BP with swelling or headache", "hi": "हाई बीपी के साथ सूजन या सिरदर्द", "mr": "उच्च रक्तदाबासोबत सूज किंवा डोकेदुखी" }
+    }
+  ]
+}

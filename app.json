@@ -1,0 +1,15 @@
+{
+  "name": "bolti-diary",
+  "env": {
+    "GEMINI_API_KEY": {
+      "description": "Optional Gemini API key (https://aistudio.google.com/apikey). Leave empty to run on built-in rules.",
+      "required": false
+    }
+  },
+  "options": {
+    "allow-unauthenticated": true,
+    "memory": "1Gi",
+    "cpu": "1",
+    "max-instances": 1
+  }
+}

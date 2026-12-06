@@ -1,0 +1,18 @@
+services:
+  bolti-diary:
+    build: .
+    ports:
+      - "8080:8080"
+    environment:
+      # Optional. Without a key the app runs fully on built-in rules (no AI).
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.5-flash-lite}
+      GEMINI_TTS_MODEL: ${GEMINI_TTS_MODEL:-gemini-3.8-flash-lite-tts}
+      BOLTI_DEMO: ${BOLTI_DEMO:-true}
+      # Optional: send every demo WhatsApp alert to this number
+      ALERT_WHATSAPP_NUMBER: ${ALERT_WHATSAPP_NUMBER:-}
+    volumes:
+      - bolti-data:/data
+    restart: unless-stopped
+volumes:
+  bolti-data:
