@@ -2,172 +2,218 @@
 
 # Bolti Diary · बोलती डायरी
 
-## On the sign-in screen, **select ASHA (Asha Devi)** and type the password (PIN) **`1111`**.
+**Speak the visit. The register fills itself.**
 
-**Speak one sentence. Every register fills itself.**
-A voice-first register for ASHA and Anganwadi workers.
+A voice-first register for India's ASHA frontline health workers, in Hindi, Marathi and English.
 
-### 🌐 Live demo: **https://bolti-diary-572928953208.asia-south1.run.app**
+[![Live demo](https://img.shields.io/badge/Live%20demo-Cloud%20Run-4285F4?style=for-the-badge&logo=googlecloud&logoColor=white)](https://bolti-diary-572928953208.asia-south1.run.app)
+[![Gemini Live](https://img.shields.io/badge/Gemini%20Live-on%20Vertex%20AI-8E75B2?style=for-the-badge&logo=googlegemini&logoColor=white)](https://cloud.google.com/vertex-ai/generative-ai/docs/live-api)
 
-Hosted on Google Cloud Run (asia-south1). Sign in as **Asha Devi**, PIN **`1111`**. Demo data is fictional; use Settings → Reset demo data to start fresh.
-
-[![Gemini Live](https://img.shields.io/badge/Gemini%20Live-API%20integration-8E75B2?style=for-the-badge&logo=googlegemini&logoColor=white)](https://ai.google.dev/gemini-api/docs/live)
-
-![FastAPI](https://img.shields.io/badge/FastAPI-009688?logo=fastapi&logoColor=white)
 ![Google ADK](https://img.shields.io/badge/Google%20ADK-4285F4?logo=google&logoColor=white)
-![Gemini](https://img.shields.io/badge/Gemini-8E75B2?logo=googlegemini&logoColor=white)
-![PWA](https://img.shields.io/badge/PWA-offline--ready-5A0FC8)
-![Docker](https://img.shields.io/badge/Docker-2496ED?logo=docker&logoColor=white)
+![FastAPI](https://img.shields.io/badge/FastAPI-009688?logo=fastapi&logoColor=white)
+![PWA](https://img.shields.io/badge/PWA-offline--first-5A0FC8)
 ![Languages](https://img.shields.io/badge/English%20%C2%B7%20%E0%A4%B9%E0%A4%BF%E0%A4%82%E0%A4%A6%E0%A5%80%20%C2%B7%20%E0%A4%AE%E0%A4%B0%E0%A4%BE%E0%A4%A0%E0%A5%80-ff9933)
 
-<img src="docs/hero.jpg" alt="Bolti Diary: speak a home visit, read back, four registers filled" width="100%">
+<img src="docs/hero.jpg" alt="Bolti Diary: Home, Bolti voice conversation and Referrals screens" width="100%">
 
 </div>
 
-## 👋 Quick start (2 minutes)
+## Try it now
 
-1. **Try the hosted app:** open https://bolti-diary-572928953208.asia-south1.run.app (no install). Or run it locally with Docker: `docker compose up --build`, then open **http://localhost:8080**.
-2. On the sign-in screen, **select ASHA (Asha Devi)** and type the password (PIN) **`1111`**.
-3. Tap the mic and speak a home visit in Hindi, English or Marathi, or just type it.
+**Live demo: https://bolti-diary-572928953208.asia-south1.run.app**
 
-> Use Chrome for the microphone. Demo data resets on restart. All demo people are fictional.
+1. Open the link on a phone or in Chrome.
+2. Pick **Asha Devi** and enter the PIN **`1111`**.
+3. Tap the gold mic and talk to Bolti, or tap a suggested question on the Ask screen.
 
-## See it in action
+Demo data is fictional. If the data gets messy, use **Settings → Reset demo data**. The other demo sign-ins are Kavita Pawar (`2222`, Marathi) and the supervisor Dr. Meera Iyer (`9999`).
 
-<img src="docs/more.jpg" alt="BP trend, referrals, Poochiye, registers, HMIS summary, MCP card" width="100%">
+> Built for **Build with Gemini – Shape What's Next** (Customer & Frontline Voice Agents). This is a prototype: it records what a worker says and applies fixed danger-sign rules. It does not diagnose or advise.
 
-**A voice-first register for ASHA and Anganwadi workers.** After a home visit, the worker speaks one sentence in her own language:
+## The problem
 
-> “Sunita, seven months pregnant, BP 140 by 95, swelling in her feet, gave iron tablets.”
+An ASHA worker writes each home visit by hand, often into more than one register, and a danger sign can sit on paper until the next check. Bolti Diary turns one spoken visit into every register entry it belongs to, and raises a same-day referral when a danger sign is present.
 
-Bolti Diary picks out each detail, reads the numbers back for confirmation, fills every register at once and flags danger signs (“Send Sunita to the PHC today”). Each morning it gives a spoken briefing.
+The app estimates the saving with a simple model: about 3 minutes to hand-write one register line against about 1 minute to speak a whole visit. This is an estimate, not a measurement. The assumption is printed under the number and can be changed with `BOLTI_MIN_PER_ENTRY` and `BOLTI_SPOKEN_MIN`.
 
-Built for the **Gemini Live** hackathon, Healthcare theme: the voice flow is being moved onto the Gemini Live API for natural, real-time conversation in Hindi, Marathi and English.
+## How it works
 
-## Run it
+1. **Speak.** The worker says the visit in her own language: *"Sunita, seven months pregnant, BP 140 by 95, swelling in her feet, gave iron tablets."*
+2. **Confirm.** Bolti shows a card with the fields it understood. Missing items are flagged, and every line can be changed by voice or tap.
+3. **Save on tap.** Nothing is written until the worker taps Save.
+4. **Registers and alerts update.** One confirmed visit writes to every register it belongs to. If a danger sign is present, a same-day PHC referral appears, with WhatsApp messages ready for the family and the supervisor.
 
-```bash
-docker compose up --build
-```
+## Screenshots
 
-Open **http://localhost:8080** and sign in with a demo profile. The demo PINs are shown on screen: Asha Devi `1111`, Kavita Pawar `2222`, supervisor Dr. Meera Iyer `9999`.
-
-No API keys are needed. Without a key, extraction, danger alerts, briefings and record questions run on built-in rules. To turn on Gemini, copy `.env.example` to `.env`, set `GEMINI_API_KEY` (from [Google AI Studio](https://aistudio.google.com/apikey)) and run the command again.
-
-> Use Chrome or Edge for live browser speech recognition. In other browsers, recording falls back to Gemini transcription (needs a key) or typing.
+<table>
+  <tr>
+    <td align="center" width="25%"><img src="docs/screenshots/home.jpg" alt="Home" width="100%"><br><b>Home</b><br>Today's counts, time saved, spoken briefing, urgent cases</td>
+    <td align="center" width="25%"><img src="docs/screenshots/bolti.jpg" alt="Bolti voice conversation" width="100%"><br><b>Bolti</b><br>Talk to the register in Hindi</td>
+    <td align="center" width="25%"><img src="docs/screenshots/bolti-edit.jpg" alt="Boliye edit by voice" width="100%"><br><b>Boliye</b><br>Add a woman or change an address by voice</td>
+    <td align="center" width="25%"><img src="docs/screenshots/ask.jpg" alt="Ask screen with an answer" width="100%"><br><b>Ask</b><br>Answers from her own records</td>
+  </tr>
+  <tr>
+    <td align="center" width="25%"><img src="docs/screenshots/ask-live.jpg" alt="Ask by live voice" width="100%"><br><b>Ask, live voice</b><br>Ask out loud and hear the answer</td>
+    <td align="center" width="25%"><img src="docs/screenshots/referrals.jpg" alt="Referrals" width="100%"><br><b>Referrals</b><br>WhatsApp, call, contacted, reached PHC</td>
+    <td align="center" width="25%"><img src="docs/screenshots/registers.jpg" alt="Registers" width="100%"><br><b>Registers</b><br>Home visits, ANC, medicine, child growth, high risk, HMIS</td>
+    <td align="center" width="25%"><img src="docs/screenshots/profile.jpg" alt="Profile" width="100%"><br><b>Profile</b><br>BP trend, danger sign, visit history</td>
+  </tr>
+  <tr>
+    <td align="center" width="25%"><img src="docs/screenshots/mcp-card.jpg" alt="Mother-Child card" width="100%"><br><b>Mother-Child card</b><br>Printable digital copy</td>
+    <td align="center" width="25%"><img src="docs/screenshots/gaps.jpg" alt="Care gaps" width="100%"><br><b>Care gaps</b><br>Rising BP and missed checks</td>
+    <td align="center" width="25%"><img src="docs/screenshots/login.jpg" alt="Sign in" width="100%"><br><b>Sign in</b><br>Worker or supervisor, 4-digit PIN</td>
+    <td></td>
+  </tr>
+</table>
 
 ## Features
 
-| # | Feature | What it does |
-|---|---|---|
-| 1 | **Voice entry** | Tap the mic and speak. Live transcript, auto-stop on silence, audio-level ring. English, Hindi, Marathi and Hinglish. |
-| 2 | **Smart extraction** | An ADK agent on Gemini turns speech into fields: name, months, BP, weight, Hb, MUAC, symptoms (with negation: “no swelling”), medicines with quantities. Spoken numbers work (“एक सौ चालीस बटा पचानवे” → 140/95). It asks for missing items (“What was her BP?”). Offline, on-phone rules do the same job. |
-| 3 | **Read-back** | Reads the values back in the worker's language, highlighting each line. She says **“haan / हो / yes”** to save, or speaks a correction (“BP 130 by 85”). Every line can also be fixed by tapping. |
-| 4 | **Register auto-fill** | One confirmed visit writes to every register it belongs to: Home visits, Pregnant women (ANC), Medicine given, Child growth, High risk & referral. Export to CSV or print. |
-| 5 | **Danger alerts** | Fixed thresholds from the MCP card danger signs (BP ≥ 140/90, bleeding, fits, blurred vision, severe headache, Hb < 7, MUAC < 11.5 cm…). They raise a same-day PHC referral, with one-tap calls to 108 and the supervisor. |
-| 6 | **Morning briefing** | A spoken summary: urgent referrals first, then visits due today (ANC schedule: monthly, every 2 weeks in month 7, weekly from month 8). |
-| 7 | **Voice questions** | “Who needs follow-up today? Only names.” “What was Sunita's last BP?” The agent answers from her records only, using tools, and speaks the answer. |
-| 8a | **WhatsApp alerts** | On a referral, one tap opens WhatsApp with a ready message: to the family (what was found, go to the PHC today, call 108, bring the MCP card) in the worker's language, and to the supervisor (patient, danger signs, link to the case). Sent from the worker's own WhatsApp: no SIM, API or cost. |
-| 8b | **Memory across visits** | BP trend alert (“BP rising at 3 visits in a row: 118 → 128 → 136”) flags a watch before the 140 line is crossed. Care gaps per mother: missed ANC check-ups (4 by month 9), iron tablets against the 180 target, BP not taken. Shown on Home, the profile, the briefing and to the Ask agent. |
-| 9 | **Time saved today** | Home and the saved screen show the minutes of register writing avoided (≈3 min per handwritten line vs ≈1 min to speak a visit). The assumption is printed under the number and set with `BOLTI_MIN_PER_ENTRY` / `BOLTI_SPOKEN_MIN`. It is an estimate, not a measurement. |
-| 10 | **Voice-only mode** | On by default: the Speak screen shows only the mic. “Type instead” (or Settings) brings the text box back; it also appears automatically if the phone has no speech input. |
-| 11 | **Phone-call mode** | For basic phones with no data: call a number, enter the PIN, speak the visit, hear the read-back, press 1 or say “haan” to save. `backend/app/ivr.py` is a provider-neutral call flow; `/api/ivr/twilio` is a Twilio webhook and `/api/ivr/sim` powers the in-app simulator (Home → “No smartphone?”). |
-| 12 | **Official formats** | Registers → *HMIS (monthly)*: ANC, anaemia, hypertension, referral and MUAC counts for a month, CSV/print. Profile → *MCP card*: a printable digital copy of the Mother and Child Protection card. Item numbering varies by state, so confirm the mapping with the district HMIS officer. |
-| 8 | **Supervisor view** | A live queue of flagged cases across workers: Open → Contacted → Reached PHC → Closed, with notes and history, plus insights: referrals stuck over 48 h, open danger cases by village, and per-worker ANC coverage, due/overdue visits and care gaps. |
+| Screen | What it does |
+|---|---|
+| **Bolti** (Speak) | Talk to Bolti with Gemini Live. Record a visit, or change records by voice (Boliye): add a woman or child, change a name or address, remove a visit. Every action shows a card first, and only a tap writes. Removing a visit needs a tap and a reason, and voice alone never removes data. |
+| **Ask** | Questions answered from the worker's own records, by tap or live voice: who is pregnant, who is due today, what was Sunita's last BP, how many iron tablets were given. The agent uses read-only tools, so answers come from stored visits and not from the model's memory. |
+| **Home** | Visits today, people due, open referrals, the minutes saved, and a spoken morning briefing. Urgent PHC referrals come first with the reason. Care gaps show rising BP over three visits, missed ANC checks, and iron tablets against the target. |
+| **Referrals** | One card per case with the danger sign in plain words and her latest BP, Hb and weight. A ready WhatsApp message goes to the family or the supervisor, there is a call button, and the case moves through contacted and reached PHC. |
+| **Registers** | Home visits, Pregnant women (ANC), Medicine given, Child growth, and High risk and referral, each exportable as CSV or printable. A monthly **HMIS summary** and a printable **Mother and Child Protection (MCP) card** are included. Item numbering varies by state, so confirm the HMIS mapping with the district officer. |
+| **Supervisor** | A live queue of flagged cases across workers, one row per woman, with Open, Contacted, Reached PHC and Closed. Only a supervisor can close a referral, and workers see only their own beneficiaries. |
 
-Also included:
-- **Works offline.** The app shell is cached. Visits queue in IndexedDB and sync when the phone reconnects, with no duplicates.
-- **Role-based access.** Workers only see their own beneficiaries; only a supervisor can close a referral.
-- **Fully translated.** The whole interface is in English, हिंदी and मराठी.
+Also in the prototype:
 
-## How the agent works
-
-Built with the **Google Agent Development Kit (ADK)** on **Gemini** (`gemini-3.5-flash-lite` by default, about 1 second per step).
-
-```mermaid
-flowchart LR
-  A[1 Speak] --> B[2 Transcribe<br/>browser STT / Gemini]
-  B --> C[3 Understand<br/>ADK agent + Gemini<br/>JSON schema]
-  C --> D[4 Verify<br/>read-back, worker says yes]
-  D -- correction --> C
-  D -- yes --> E[5 Record<br/>all registers]
-  E --> F[6 Protect<br/>fixed danger rules]
-  F --> G[7 Alert<br/>same-day PHC referral]
-  G --> H[8 Follow up<br/>supervisor queue + briefing]
-```
-
-| Agent step | What it does | Where |
-|---|---|---|
-| Understand | Transcript → structured fields; asks if something is missing | `bolti_understand` LlmAgent, `output_schema` (`backend/app/agent.py`) |
-| Verify | Reads values back and waits for “yes” | Phone (`web/js/app.js`): nothing is saved without confirmation |
-| Record | Writes the confirmed visit to every register in one transaction | `store.save_visit` |
-| Protect | Checks danger signs; never decided by the model | `rules.py` + `shared/danger_rules.json` (same file runs on the phone) |
-| Remember | Answers questions and builds briefings from past visits | `bolti_assistant` LlmAgent with tools, one ADK session per worker per day |
-
-**Guardrails.** Nothing is saved without confirmation. The agent does not diagnose or advise. The server re-checks risk and ignores what the client sends. Access is restricted by role.
+- **Danger signs follow fixed rules, never the AI.** Thresholds include BP at or above 140/90, severe headache, blurred vision, bleeding, fits, Hb below 7 g/dL and MUAC below 11.5 cm. The same file, `shared/danger_rules.json`, runs on the phone and on the server, and the server re-checks every visit.
+- **Works offline.** The app shell is cached and visits and changes queue on the phone. Each change has a client ID, so a retry never duplicates it. An edit carries the value the phone last saw: a stale edit is refused, nothing is applied, and the worker chooses *keep mine*, *use theirs*, *save as new*, *retry* or *discard*.
+- **Three languages.** The whole interface is available in English, हिंदी and मराठी.
+- **Voice-only mode.** The Speak screen shows just the mic, and "Type instead" brings back a text box.
+- **Phone-call mode.** For basic phones: call, enter a PIN, speak the visit and press 1 to save. It runs in an in-app simulator (`/api/ivr/sim`); `/api/ivr/twilio` is a provider webhook, but no phone number is connected yet.
 
 ## Architecture
 
-```
-Phone (PWA)                         Server (FastAPI, Docker / Cloud Run)
-├─ Mic → Web Speech API ──┐         ├─ /api/extract   → ADK agent (Gemini)
-│        or MediaRecorder ┼────────►├─ /api/transcribe→ Gemini audio
-├─ Confirm + read-back    │         ├─ /api/tts       → Gemini TTS (hi/mr voices)
-│   (speechSynthesis)     │         ├─ /api/visits    → registers + rules → alerts
-├─ On-phone rules + extraction      ├─ /api/briefing, /api/ask → ADK agent + tools
-└─ IndexedDB offline queue          └─ SQLite register database (volume /data)
+```mermaid
+flowchart LR
+  subgraph Phone["Worker's phone (PWA)"]
+    UI["Home · Bolti · Ask · Registers"]
+    Q["Offline queue (IndexedDB)"]
+    R["On-phone danger rules"]
+  end
+  subgraph Run["Cloud Run · FastAPI"]
+    API["REST API<br/>visits, changes, registers, alerts"]
+    LIVE["Live relay (WebSocket)"]
+    AG["Google ADK agents<br/>extract · ask · briefing"]
+    DB[("SQLite registers")]
+    RU["Danger rules<br/>re-checked on the server"]
+  end
+  subgraph G["Vertex AI"]
+    GL["Gemini Live"]
+    GM["Gemini"]
+  end
+  UI <--> API
+  UI <--> LIVE
+  Q --> API
+  LIVE <--> GL
+  API --> AG --> GM
+  API --> DB
+  API --> RU
 ```
 
-## Configuration
+| Part | What it does | Where |
+|---|---|---|
+| Live relay | Streams the worker's audio to Gemini Live and plays the reply, stopping when she talks over Bolti. Tools are scoped to the signed-in worker. | `backend/app/live.py` |
+| Live tools | Read-only lookups for Ask, plus `propose_visit`, `propose_new_person`, `propose_change` and `propose_removal` for Bolti. A `propose_*` tool saves nothing; it returns a draft card, and only the worker's tap writes, through the normal endpoints. | `backend/app/live.py` |
+| ADK agents | `bolti_understand` turns text into structured visit fields, `bolti_assistant` answers questions with record-lookup tools, and `bolti_briefing` writes the spoken briefing. | `backend/app/agent.py` |
+| Registers | One transaction writes the visit to every register it belongs to. | `backend/app/store.py` |
+| Danger rules | Fixed thresholds shared by server and phone. | `backend/app/rules.py`, `shared/danger_rules.json` |
+| Fallback | If Vertex AI is not configured, extraction, alerts, briefings and record answers run on built-in rules, and the app says so in Settings. | `backend/app/fallback.py` |
+| Web app | Vanilla ES modules, a service worker, and IndexedDB for the offline queue. | `web/` |
+
+**Guardrails.** Nothing is saved without a tap. The agent does not diagnose or advise. Risk is decided by the rules, not the model. Access is restricted by role, and the server ignores any risk level the client sends.
+
+## Run it locally
+
+You need Python 3.12 or later. Vertex AI features also need a Google Cloud project with the Vertex AI API enabled.
+
+```bash
+python -m venv .venv
+.venv/bin/pip install -r backend/requirements.txt pytest httpx
+
+# Optional: turn on Gemini through Vertex AI (Application Default Credentials)
+gcloud auth application-default login
+export GOOGLE_CLOUD_PROJECT=your-project-id
+export GOOGLE_CLOUD_LOCATION=global
+export GEMINI_MODEL=gemini-4-hydrogen
+export GEMINI_LIVE_MODEL=gemini-3.8-live
+export GEMINI_LIVE_LOCATION=us-central1
+
+cd backend && ../.venv/bin/uvicorn app.main:app --port 8080
+```
+
+Open **http://localhost:8080** and sign in as Asha Devi with PIN `1111`. Use Chrome for the microphone. The app does not read `.env` by itself, so export the variables in your shell, or run `set -a; source .env; set +a` first. Without the Google variables the app still runs on built-in rules, and Settings shows that Gemini is off.
+
+### Configuration
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `GEMINI_API_KEY` | empty | Turns on Gemini features. Optional. |
-| `GEMINI_MODEL` | `gemini-3.5-flash-lite` | Extraction, questions, briefing, transcription |
-| `GEMINI_TTS_MODEL` | `gemini-3.8-flash-lite-tts` | Spoken read-back where the phone has no Hindi/Marathi voice |
-| `BOLTI_DEMO` | `true` | Shows demo PINs and allows “Reset demo data” |
-| `BOLTI_PHONE_NUMBER` | empty | The number shown on the phone-mode screen once a Twilio number points its voice webhook at `/api/ivr/twilio` |
-| `TWILIO_AUTH_TOKEN` | empty | If set, Twilio webhook signatures are verified |
-| `ALERT_WHATSAPP_NUMBER` | empty | Routes every WhatsApp alert to one number for demos (demo data uses +91 90273 32533) |
+| `GOOGLE_CLOUD_PROJECT` | empty | Google Cloud project used for Vertex AI |
+| `GOOGLE_CLOUD_LOCATION` | `us-central1` | Region for the Gemini models (the hosted demo uses `global`) |
+| `GEMINI_MODEL` | `gemini-3.5-flash-lite` | Model for extraction, questions and the briefing. Model availability depends on your project, and the hosted demo sets `gemini-4-hydrogen`. |
+| `GEMINI_LIVE_MODEL` | `gemini-3.8-live` | Gemini Live model for Bolti and Ask |
+| `GEMINI_LIVE_LOCATION` | same as `GOOGLE_CLOUD_LOCATION` | Region for Gemini Live (the hosted demo uses `us-central1`) |
+| `GEMINI_TTS_MODEL` | `gemini-3.8-flash-lite-tts` | Spoken read-back and briefing |
+| `BOLTI_DEMO` | `true` | Shows demo PINs and allows "Reset demo data". Set `false` for a real deployment. |
+| `BOLTI_DB` | `backend/data/bolti.db` | SQLite file path |
+| `BOLTI_MIN_PER_ENTRY`, `BOLTI_SPOKEN_MIN` | `3`, `1` | Inputs to the time-saved estimate |
+| `BOLTI_LIVE_TOOL_TIMEOUT` | `8` | Seconds allowed for each Live tool call |
+| `BOLTI_TZ` | `Asia/Kolkata` | Time zone for "today" |
+| `ALERT_WHATSAPP_NUMBER` | empty | Send every WhatsApp alert to one number, for demos |
+| `BOLTI_PHONE_NUMBER`, `TWILIO_AUTH_TOKEN` | empty | Optional phone-call mode settings |
 
 ## Deploy to Cloud Run
 
-[![Run on Google Cloud](https://deploy.cloud.run/button.svg)](https://deploy.cloud.run/?git_repo=https://github.com/utkarsh3651-lgtm/Bolti-Diary-Live)
-
-Or from a terminal:
+The hosted demo runs on Cloud Run in `asia-south1` with its own service account.
 
 ```bash
-gcloud run deploy bolti-diary --source . --region asia-south1 --allow-unauthenticated \
-  --set-env-vars GEMINI_API_KEY=YOUR_KEY
+gcloud iam service-accounts create bolti-run --project YOUR_PROJECT
+gcloud projects add-iam-policy-binding YOUR_PROJECT \
+  --member "serviceAccount:bolti-run@YOUR_PROJECT.iam.gserviceaccount.com" \
+  --role roles/aiplatform.user
+
+gcloud run deploy bolti-diary --source . --region asia-south1 --project YOUR_PROJECT \
+  --service-account bolti-run@YOUR_PROJECT.iam.gserviceaccount.com --allow-unauthenticated \
+  --set-env-vars GOOGLE_CLOUD_PROJECT=YOUR_PROJECT,GOOGLE_CLOUD_LOCATION=global,GEMINI_MODEL=gemini-4-hydrogen,GEMINI_LIVE_MODEL=gemini-3.8-live,GEMINI_LIVE_LOCATION=us-central1
 ```
 
-The container listens on `$PORT`. SQLite on Cloud Run is per instance and is lost when the instance restarts, so it suits a demo. For a pilot, use `--max-instances 1` with a mounted volume, or move the store to Firestore (see Roadmap).
+The container listens on `$PORT`. SQLite on Cloud Run is per instance and is lost when the instance restarts, so this suits a demo. For a pilot, move the store to Firestore (see the roadmap).
 
 ## Tests
 
 ```bash
-pip install -r backend/requirements.txt pytest httpx
-python -m pytest tests -q            # API, roles, registers, alerts, idempotent sync, fallbacks
-node tests/local_extract.test.mjs    # offline extraction + rules in en/hi/mr
+.venv/bin/python -m pytest tests -q      # API, roles, registers, alerts, offline sync, Live route and tools
+node tests/local_extract.test.mjs        # on-phone extraction and rules in en/hi/mr
+bash scripts/e2e_test.sh                 # sign-in, seed data, save-once and danger-rule checks on a fresh server
 ```
 
 ## Project layout
 
 ```
-backend/app/   main.py (API) · agent.py (ADK agents, Gemini speech) · store.py (registers)
-               rules.py (danger signs) · fallback.py (no-key briefing/answers) · seed.py (demo data)
+backend/app/   main.py (API) · live.py (Gemini Live relay and tools) · agent.py (ADK agents)
+               store.py (registers) · rules.py (danger signs) · fallback.py (no-Gemini answers)
+               reports.py (HMIS) · ivr.py (phone-call flow) · seed.py (demo data)
 shared/        danger_rules.json (one rule set for server and phone)
-web/           index.html · css/app.css · js/{app,voice,api,i18n,rules,extract-local}.js · sw.js
-tests/         test_api.py · local_extract.test.mjs
+web/           index.html · css/app.css · sw.js · manifest.webmanifest
+               js/{app,live,voice,api,i18n,rules,extract-local}.js
+tests/         API, Live, offline changes and register-edit tests · local_extract.test.mjs
+scripts/       e2e_test.sh
+docs/          hero.jpg · screenshots/
 ```
 
 ## Safety and scope
 
-This is a prototype. It records information and applies fixed danger-sign rules for referral. It does not diagnose, prescribe or replace clinical judgement. The thresholds in `shared/danger_rules.json` must be reviewed by the district clinical team before field use. All demo people are fictional; do not enter real patient data in demo mode.
+This is a prototype. It records information and applies fixed danger-sign rules for referral. It does not diagnose, prescribe or replace clinical judgement. A district clinical team must review the thresholds in `shared/danger_rules.json` before field use. All demo people are fictional. Do not enter real patient data in demo mode.
 
 ## Roadmap
 
-- Firestore store and ADK Agent Runtime deployment with Memory Bank (the code keeps the store and agent behind small interfaces for this)
-- More languages (Bhojpuri, Bengali, Odia, Telugu…) and an IVR line for workers without smartphones
-- Export in the exact formats of state HMIS / Poshan Tracker registers
-- 3-month pilot: 50 workers with Bolti Diary vs 50 without, measuring documentation time, completeness and time to referral
+- Pilot with one PHC and its ASHA workers, measuring documentation time and time to referral.
+- Firestore storage so several server instances can share one register database.
+- A supervisor screen for removals and restores (the server already supports restore).
+- A phone line for workers without smartphones, through the built call-flow module.
+- ADK Agent Runtime with memory across visits.
+- WhatsApp alerts to the PHC, moving from demo to production.
+- More regional languages, each tested for dialects.
