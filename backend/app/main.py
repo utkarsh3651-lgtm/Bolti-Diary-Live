@@ -6,6 +6,7 @@ import csv
 import hashlib
 import hmac
 import io
+import asyncio
 import json
 import logging
 import os
@@ -455,16 +456,42 @@ def resend_alert(alert_id: str, background: BackgroundTasks, user: dict = Depend
     return {"queued": True, "provider": notify.PROVIDER}
 
 
+_brief_cache: dict[str, str] = {}   # Gemini briefings already written, keyed by worker, language and the day's facts
+_brief_tasks: dict[str, "asyncio.Task"] = {}
+BRIEF_WAIT_SECONDS = float(os.environ.get("BOLTI_BRIEFING_WAIT", "2.5"))
+
+
+async def _write_briefing(key: str, facts: dict, lang: str, worker_id: str) -> None:
+    try:
+        _brief_cache[key] = await agent.briefing_text(facts, lang, worker_id)
+        while len(_brief_cache) > 200:
+            _brief_cache.pop(next(iter(_brief_cache)))
+    except Exception as e:
+        log.warning("briefing failed: %s", e)
+    finally:
+        _brief_tasks.pop(key, None)
+
+
 @app.get("/api/briefing")
 async def briefing(lang: str = "en", user: dict = Depends(worker_only)) -> dict:
+    """The day's summary. Never keeps the worker waiting: the rule-written text is ready at once, and Gemini's nicer
+    version is used if it is cached or arrives within a couple of seconds. If it is late it keeps working in the
+    background, so the next open is instant."""
     lang = _lang(lang)
     facts = fallback.briefing_facts(user)
     text, source = None, "rules"
     if agent.ENABLED:
-        try:
-            text, source = await agent.briefing_text(facts, lang, user["id"]), "gemini"
-        except Exception as e:
-            log.warning("briefing failed: %s", e)
+        key = f"{user['id']}|{lang}|{json.dumps(facts, sort_keys=True, ensure_ascii=False, default=str)}"
+        text = _brief_cache.get(key)
+        if text is None:
+            task = _brief_tasks.get(key) or _brief_tasks.setdefault(key, asyncio.ensure_future(_write_briefing(key, facts, lang, user["id"])))
+            try:
+                await asyncio.wait_for(asyncio.shield(task), timeout=BRIEF_WAIT_SECONDS)
+            except asyncio.TimeoutError:
+                pass
+            text = _brief_cache.get(key)
+        if text:
+            source = "gemini"
     return {"text": text or fallback.briefing_text(facts, _fb_lang(lang)), "facts": facts, "source": source,
             "due": store.due_today(user["id"]), "alerts": store.list_alerts(user["id"], "active")}
 
