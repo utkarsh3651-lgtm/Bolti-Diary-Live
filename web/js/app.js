@@ -4,6 +4,7 @@ import { evaluate, evaluateWithHistory, loadRules, symptomLabel } from './rules.
 import { extractLocal } from './extract-local.js';
 import { isListening, listen, pickSttEngine, speak, stopListening, stopSpeaking } from './voice.js';
 import { mountLive } from './live.js';
+import * as extras from './extras.js';
 
 // ------------------------------------------------------------------ helpers
 const $ = (s, el = document) => el.querySelector(s);
@@ -11,7 +12,7 @@ const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const icon = (n, cls = '') => `<svg class="ic ${cls}" aria-hidden="true"><use href="/assets/icons.svg#i-${n}"/></svg>`;
 const view = () => $('#view');
-const locale = () => ({ en: 'en-IN', hi: 'hi-IN', mr: 'mr-IN' }[getLang()]);
+const locale = () => ({ en: 'en-IN', hi: 'hi-IN', mr: 'mr-IN', bn: 'bn-IN', te: 'te-IN' }[getLang()]);
 const fmtDate = (iso, opts = { day: 'numeric', month: 'short' }) => iso ? new Intl.DateTimeFormat(locale(), opts).format(new Date(iso)) : '';
 const uid = () => (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2));
 const SEG = typeof Intl.Segmenter === 'function' ? new Intl.Segmenter() : null;
@@ -43,7 +44,7 @@ const draft = {
 
 // ------------------------------------------------------------------ router
 const routes = { login: viewLogin, home: viewHome, record: viewRecord, saved: viewSaved, registers: viewRegisters,
-  ask: viewAsk, alerts: viewAlerts, b: viewProfile, queue: viewSupervisor, workers: viewWorkers, phone: viewPhone, mcp: viewMcp };
+  ask: viewAsk, alerts: viewAlerts, import: (q, a) => extras.viewImport(q, a), b: viewProfile, queue: viewSupervisor, workers: viewWorkers, phone: viewPhone, mcp: viewMcp };
 export const go = (path) => { if (location.hash === '#/' + path) render(); else location.hash = '/' + path; };
 let renderSeq = 0;
 
@@ -55,7 +56,7 @@ async function render() {
   if (!state.token && name !== 'login') return go('login');
   const fallback = state.user?.role === 'supervisor' ? 'queue' : 'home';
   const fn = routes[name] || (() => go(state.token ? fallback : 'login'));
-  if (state.user?.role === 'supervisor' && ['home', 'record', 'saved', 'ask', 'alerts', 'phone'].includes(name)) return go('queue');
+  if (state.user?.role === 'supervisor' && ['home', 'record', 'saved', 'ask', 'alerts', 'phone', 'import'].includes(name)) return go('queue');
   if (state.user?.role === 'worker' && ['queue', 'workers'].includes(name)) return go('home');
   document.body.dataset.route = name || 'login';
   renderShell(name);
@@ -88,7 +89,7 @@ function renderShell(route) {
   $('#nav').innerHTML = items.map(([r, ic, label]) => r === 'record'
     ? `<a class="nav-mic" href="#/record?auto=1" aria-label="${esc(label)}"><span class="mic-disc">${icon('mic')}</span><span>${esc(label)}</span></a>`
     : `<a class="nav-item ${route === r ? 'active' : ''}" href="#/${r}" ${route === r ? 'aria-current="page"' : ''}>${icon(ic)}<span>${esc(label)}</span></a>`).join('');
-  $('#langBtn').textContent = { en: 'EN', hi: 'हिं', mr: 'मरा' }[getLang()];
+  $('#langBtn').textContent = { en: 'EN', hi: 'हिं', mr: 'मरा', bn: 'বাং', te: 'తెలు' }[getLang()];
   updateNet();
 }
 
@@ -140,6 +141,8 @@ function openSettings() {
     <p class="ai-status ${h?.ai ? 'on' : ''}">${icon(h?.ai ? 'sparkles' : 'shield-check')} ${esc(h?.ai ? t('ai_on', { model: h.model }) : t('ai_off'))}</p>
     <p class="fine">${t('safety')}</p>
     <div class="sheet-actions">
+      ${state.user?.role === 'worker' ? `<button class="btn ghost" data-act="import">${icon('cloud-upload')} ${extras.extraText('import_btn')}</button>` : ''}
+      <button class="btn ghost" data-act="pin">${icon('shield-check')} ${extras.extraText('change_pin')}</button>
       ${h?.demo ? `<button class="btn ghost" data-act="reset">${icon('refresh-cw')} ${t('reset_demo')}</button>` : ''}
       <button class="btn ghost danger-text" data-act="signout">${icon('log-out')} ${t('sign_out')}</button>
     </div>`, (panel) => {
@@ -152,6 +155,8 @@ function openSettings() {
       }
       const act = e.target.closest('[data-act]')?.dataset.act;
       if (act === 'signout') signOut();
+      if (act === 'import') { closeSheet(); go('import'); }
+      if (act === 'pin') { closeSheet(); setTimeout(() => extras.openChangePin(), 220); }
       if (act === 'reset') { await api('/api/demo/reset', { method: 'POST' }); closeSheet(); toast(t('reset_done'), 'ok'); render(); }
     });
     panel.addEventListener('change', (e) => { const k = e.target.dataset.toggle; if (k) { state.settings[k] = e.target.checked; persist(); } });
@@ -211,6 +216,7 @@ function pinSheet(user) {
         if (!localStorage.getItem('bolti.lang.chosen') && res.user.language) { state.lang = res.user.language.slice(0, 2); setLang(state.lang); }
         persist(); closeSheet(); syncQueue();
         go(res.user.role === 'supervisor' ? 'queue' : 'home');
+        if (res.must_change_pin) setTimeout(() => extras.openChangePin(true), 500);
       } catch (e) {
         pin = ''; dots(); $('.pin-err', panel).textContent = e.status === 0 ? t('offline_action') : t('wrong_pin');
         $('.pin-dots', panel).classList.add('shake'); setTimeout(() => $('.pin-dots', panel)?.classList.remove('shake'), 400);
@@ -232,6 +238,9 @@ function greeting(name) {
 }
 function reasonText(d) {
   if (d.reason === 'referral_followup') return t('reason_referral_followup');
+  if (d.reason === 'vaccine_due') return extras.extraText('vac_due');
+  if (d.reason === 'vaccine_overdue') return extras.extraText('vac_overdue');
+  if (d.reason === 'postnatal_due') return extras.extraText('postnatal_title');
   if (!d.last_visit) return t('reason_first');
   return d.reason === 'overdue' ? t('reason_overdue', { n: d.days_overdue }) : t('reason_due');
 }
@@ -473,7 +482,7 @@ async function understand(transcript, previous = null, base = {}) {
       fields = merged;
     }
     const match = base.forced_match || previous?.match || await findLocalMatch(fields);
-    return { ...base, transcript: previous ? `${previous.transcript} / ${transcript}` : transcript, fields, risk: evaluateWithHistory(fields, match?.history || []), match, source: 'local' };
+    return { ...base, transcript: previous ? `${previous.transcript} / ${transcript}` : transcript, fields, risk: evaluateWithHistory(fields, match?.history || [], match?.kind || fields.beneficiary_type, match?.age_months ?? fields.child_age_months), match, source: 'local' };
   }
 }
 
@@ -691,7 +700,7 @@ async function renderConfirm(host, d, { alive, autoRead = false, refresh, onRest
     stopListening(); stopSpeaking();
     const btn = host.querySelector('[data-act="save"]');
     btn.disabled = true; btn.innerHTML = `<span class="spinner"></span>`;
-    const payload = { client_id: d.client_id, transcript: d.transcript, language: { en: 'en-IN', hi: 'hi-IN', mr: 'mr-IN' }[d.lang] || 'en-IN',
+    const payload = { client_id: d.client_id, transcript: d.transcript, language: { en: 'en-IN', hi: 'hi-IN', mr: 'mr-IN', bn: 'bn-IN', te: 'te-IN' }[d.lang] || 'en-IN',
       fields: d.fields, beneficiary_id: d.match?.id || null, recorded_at: new Date().toISOString(), source: d.source === 'gemini' ? 'voice+gemini' : 'voice+rules' };
     let result;
     try {
@@ -769,7 +778,7 @@ function editField(key, d, onDone) {
       if (key === 'medicines') f.medicines = fd.getAll('med').map((n) => ({ name: n, quantity: numOrNull(fd.get('qty:' + n)) }));
       if (key === 'notes') f.notes = fd.get('notes').trim() || null;
       f.missing = (f.missing || []).filter((m) => !({ bp: f.systolic, name: f.patient_name, pregnancy_months: f.pregnancy_months, weight: f.weight_kg, muac: f.muac_cm })[m]);
-      d.risk = d.source === 'gemini' && d.match ? { ...evaluate(f), reasons: [...evaluate(f).reasons, ...(d.risk.reasons || []).filter((r) => r.code === 'bp_rising')] } : evaluateWithHistory(f, d.match?.history || []);
+      d.risk = d.source === 'gemini' && d.match ? { ...evaluate(f), reasons: [...evaluate(f).reasons, ...(d.risk.reasons || []).filter((r) => ['bp_rising', 'weight_loss', 'growth_faltering'].includes(r.code))] } : evaluateWithHistory(f, d.match?.history || [], d.match?.kind || f.beneficiary_type, d.match?.age_months ?? f.child_age_months);
       if (d.risk.level === 'none' && d.risk.reasons.length) d.risk.level = 'watch';
       const finish = (match) => { if (match !== undefined && !d.forced_match) d.match = match; draft.set(d); closeSheet(); onDone?.(); };
       if (key === 'patient_name') findLocalMatch(f).then(finish).catch(() => finish());
@@ -1047,6 +1056,7 @@ async function viewProfile(id, query, alive) {
       </div>
       ${((open) => open.slice(0, 1).map((a) => `<div class="risk refer compact"><strong>${t('risk_refer_title')}</strong><p>${esc(riskReasons(a.reasons))}</p><span class="pill ${a.status}">${t('status_' + a.status)}</span></div>`).join('') + (open.length > 1 ? `<p class="note earlier">${esc(t('alerts_earlier', { n: open.length - 1 }))}</p>` : ''))(b.alerts.filter((a) => a.status !== 'resolved'))}
       ${(b.care_gaps || []).length ? `<div class="gap-card"><strong>${icon('activity', 'tiny')} ${t('gaps_title')}</strong>${b.care_gaps.map((x) => `<span class="gap ${x.code}">${icon(gapIcon(x.code), 'tiny')} ${esc(gapText(x))}</span>`).join('')}</div>` : ''}
+      ${extras.profileExtras(b, worker)}
       ${bpChart(b.visits)}
       <h3 class="block-title">${icon('history')} ${t('profile_visits')}</h3>
       <ol class="timeline">${b.visits.map((v) => `<li class="${v.risk.level}">
@@ -1055,6 +1065,7 @@ async function viewProfile(id, query, alive) {
         ${v.transcript ? `<p class="tl-said">“${esc(v.transcript)}”</p>` : ''}
       </li>`).join('') || `<li class="empty-line">${t('no_recent')}</li>`}</ol>
     </section>`;
+  extras.bindProfileExtras(view().querySelector('.profile'), b);
 }
 
 // ------------------------------------------------------------------ ask (voice questions)
@@ -1158,11 +1169,13 @@ async function viewSupervisor(query, alive) {
         </div>
       </section>
       ${insightsBlock(data.insights)}
+      <div id="supExtra"></div>
       <div class="filters" role="tablist">${[['active', 'filter_active'], ['all', 'filter_all'], ['resolved', 'filter_resolved']].map(([v, k]) => `<button role="tab" aria-selected="${supFilter === v}" class="${supFilter === v ? 'on' : ''}" data-filter="${v}">${t(k)}</button>`).join('')}</div>
       ${list.length ? groupByWoman(list).map((g) => alertCard(g[0], { sup: true }) + (g.length > 1 ? `<p class="note earlier">${esc(t('alerts_earlier', { n: g.length - 1 }))}</p>` : '')).join('') : `<div class="empty">${icon('shield-check')}<p>${t('sup_empty')}</p></div>`}
     </section>`;
   view().addEventListener('click', (e) => { const f = e.target.closest('[data-filter]'); if (f) { supFilter = f.dataset.filter; render(); } });
   bindAlertActions(render);
+  extras.supervisorExtras($('#supExtra'));
   clearInterval(window.__supPoll);
   window.__supPoll = setInterval(() => { if (document.body.dataset.route === 'queue' && !$('#sheet').classList.contains('open') && navigator.onLine) render(); else if (document.body.dataset.route !== 'queue') clearInterval(window.__supPoll); }, 20000);
 }
@@ -1197,6 +1210,7 @@ async function viewWorkers(query, alive) {
 
 // ------------------------------------------------------------------ boot
 async function boot() {
+  extras.init({ esc, icon, $, $$, toast, openSheet, closeSheet, render, fmtDate, go, uid, waLink, view });
   setLang(state.lang);
   $('#langBtn').onclick = openLanguage;
   $('#settingsBtn').onclick = openSettings;

@@ -1,6 +1,6 @@
 // Offline shell: the app opens and records visits with no network. Visits queue in IndexedDB.
-const VERSION = 'bolti-v1.12.0';
-const SHELL = ['/', '/index.html', '/css/app.css', '/js/app.js', '/js/api.js', '/js/i18n.js', '/js/voice.js', '/js/rules.js',
+const VERSION = 'bolti-v2.0.0';
+const SHELL = ['/', '/index.html', '/css/app.css', '/js/app.js', '/js/api.js', '/js/i18n.js', '/js/voice.js', '/js/rules.js', '/js/extras.js',
   '/js/extract-local.js', '/shared/danger_rules.json', '/assets/icons.svg', '/assets/icon.svg', '/manifest.webmanifest',
   '/assets/fonts/mukta-latin-400-normal.woff2', '/assets/fonts/mukta-devanagari-400-normal.woff2',
   '/assets/fonts/mukta-latin-600-normal.woff2', '/assets/fonts/mukta-devanagari-600-normal.woff2',

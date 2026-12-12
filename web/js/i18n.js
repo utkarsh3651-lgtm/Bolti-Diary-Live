@@ -286,6 +286,50 @@ Object.assign(S.mr, {
   mcp_blank: 'LMP, रक्तगट आणि TT डोस अजून आवाजाने नोंदवले जात नाहीत. ते हाताने भरा.', yes: 'हो',
 });
 
+// v2 additions. Bengali and Telugu are beta: the main screens are translated and the rest shows English.
+// A native speaker should review these words before they are used with workers.
+Object.assign(S.en, { type_newborn: 'Newborn', type_postnatal: 'Mother after delivery' });
+Object.assign(S.hi, { type_newborn: 'नवजात', type_postnatal: 'प्रसव के बाद माँ' });
+Object.assign(S.mr, { type_newborn: 'नवजात बाळ', type_postnatal: 'प्रसूतीनंतरची आई' });
+S.bn = {
+  app_name: 'বোলতি ডায়েরি', tagline: 'ভিজিট মুখে বলুন। রেজিস্টার নিজেই ভরে যাবে।',
+  login_title: 'আজ কে বোলতি ব্যবহার করছেন?', login_pin: 'আপনার 4 অঙ্কের পিন দিন', sign_in: 'সাইন ইন', wrong_pin: 'পিন ঠিক নয়। আবার চেষ্টা করুন।',
+  role_worker: 'আশা / অঙ্গনওয়াড়ি কর্মী', role_supervisor: 'পিএইচসি সুপারভাইজার', back: 'পিছনে',
+  greet_morning: 'সুপ্রভাত, {name}', greet_afternoon: 'শুভ অপরাহ্ন, {name}', greet_evening: 'শুভ সন্ধ্যা, {name}',
+  due_today: 'আজকের ভিজিট', none_due: 'আজ কোনো ভিজিট বাকি নেই।', reason_due: 'ভিজিট বাকি', reason_overdue: '{n} দিন দেরি', reason_first: 'প্রথম ভিজিট',
+  reason_referral_followup: 'পিএইচসি রেফারেলের খোঁজ নিন', no_recent: 'আপনার সংরক্ষিত ভিজিট এখানে দেখা যাবে।',
+  nav_home: 'হোম', nav_registers: 'রেজিস্টার', nav_record: 'বলুন', nav_ask: 'জিজ্ঞাসা', nav_alerts: 'রেফারেল', nav_queue: 'ফলো-আপ', nav_people: 'কর্মী',
+  months_val: '{n} মাস', kg_val: '{n} কেজি', none: 'কিছু নেই',
+  type_pregnant: 'গর্ভবতী মহিলা', type_child: 'শিশু', type_mother: 'নতুন মা', type_other: 'সাধারণ ভিজিট', type_newborn: 'নবজাতক', type_postnatal: 'প্রসবের পরের মা',
+  risk_refer_title: 'বিপদের লক্ষণ: আজই পিএইচসি-তে পাঠান', risk_watch_title: 'পরের ভিজিটে নজর রাখুন',
+  status_open: 'খোলা', status_contacted: 'যোগাযোগ হয়েছে', status_referred: 'পিএইচসি-তে পৌঁছেছে', status_resolved: 'বন্ধ',
+  sup_title: 'ফলো-আপ তালিকা', sup_open: 'খোলা', sup_progress: 'চলছে', sup_visits: 'আজকের ভিজিট',
+  filter_active: 'পদক্ষেপ দরকার', filter_all: 'সব', filter_resolved: 'বন্ধ', sup_empty: 'এখন কিছু নেই।',
+  profile_visits: 'ভিজিট', call: 'ফোন', record_for_btn: 'ভিজিট নথিভুক্ত করুন', cancel: 'বাতিল',
+  settings: 'সেটিংস', language: 'ভাষা', sign_out: 'সাইন আউট', gaps_title: 'যত্নের ঘাটতি',
+  safety: 'বোলতি আপনার বলা কথা লিখে রাখে। এটি রোগ নির্ণয় করে না। বিপদের সতর্কতা নির্দিষ্ট নিয়ম থেকে আসে।',
+  offline_action: 'আপনি অফলাইন। এর জন্য ইন্টারনেট লাগবে।',
+};
+S.te = {
+  app_name: 'బోల్తి డైరీ', tagline: 'సందర్శనను మాటల్లో చెప్పండి. రిజిస్టర్ దానంతట అదే నిండుతుంది.',
+  login_title: 'ఈ రోజు బోల్తిని ఎవరు వాడుతున్నారు?', login_pin: 'మీ 4 అంకెల పిన్ నమోదు చేయండి', sign_in: 'సైన్ ఇన్', wrong_pin: 'పిన్ సరిగా లేదు. మళ్లీ ప్రయత్నించండి.',
+  role_worker: 'ఆశా / అంగన్‌వాడీ కార్యకర్త', role_supervisor: 'పీహెచ్‌సీ సూపర్‌వైజర్', back: 'వెనక్కి',
+  greet_morning: 'శుభోదయం, {name}', greet_afternoon: 'శుభ మధ్యాహ్నం, {name}', greet_evening: 'శుభ సాయంత్రం, {name}',
+  due_today: 'ఈ రోజు సందర్శనలు', none_due: 'ఈ రోజు సందర్శనలు ఏవీ మిగలలేదు.', reason_due: 'సందర్శన బాకీ', reason_overdue: '{n} రోజులు ఆలస్యం', reason_first: 'మొదటి సందర్శన',
+  reason_referral_followup: 'పీహెచ్‌సీ రిఫరల్ గురించి అడగండి', no_recent: 'మీరు సేవ్ చేసిన సందర్శనలు ఇక్కడ కనిపిస్తాయి.',
+  nav_home: 'హోమ్', nav_registers: 'రిజిస్టర్లు', nav_record: 'చెప్పండి', nav_ask: 'అడగండి', nav_alerts: 'రిఫరల్స్', nav_queue: 'ఫాలో-అప్', nav_people: 'కార్యకర్తలు',
+  months_val: '{n} నెలలు', kg_val: '{n} కిలోలు', none: 'ఏమీ లేవు',
+  type_pregnant: 'గర్భిణి', type_child: 'శిశువు', type_mother: 'కొత్త తల్లి', type_other: 'సాధారణ సందర్శన', type_newborn: 'నవజాత శిశువు', type_postnatal: 'ప్రసవం తర్వాత తల్లి',
+  risk_refer_title: 'ప్రమాద సూచన: ఈ రోజే పీహెచ్‌సీకి పంపండి', risk_watch_title: 'తదుపరి సందర్శనలో గమనించండి',
+  status_open: 'తెరిచి ఉంది', status_contacted: 'సంప్రదించారు', status_referred: 'పీహెచ్‌సీకి చేరారు', status_resolved: 'మూసివేశారు',
+  sup_title: 'ఫాలో-అప్ జాబితా', sup_open: 'తెరిచినవి', sup_progress: 'జరుగుతున్నవి', sup_visits: 'ఈ రోజు సందర్శనలు',
+  filter_active: 'చర్య అవసరం', filter_all: 'అన్నీ', filter_resolved: 'మూసినవి', sup_empty: 'ప్రస్తుతం ఏమీ లేదు.',
+  profile_visits: 'సందర్శనలు', call: 'కాల్', record_for_btn: 'సందర్శన నమోదు చేయండి', cancel: 'రద్దు',
+  settings: 'సెట్టింగ్‌లు', language: 'భాష', sign_out: 'సైన్ అవుట్', gaps_title: 'సంరక్షణలో లోపాలు',
+  safety: 'బోల్తి మీరు చెప్పినది రాసుకుంటుంది. ఇది వ్యాధిని నిర్ధారించదు. ప్రమాద హెచ్చరికలు నిర్దిష్ట నియమాల నుండి వస్తాయి.',
+  offline_action: 'మీరు ఆఫ్‌లైన్‌లో ఉన్నారు. దీనికి ఇంటర్నెట్ కావాలి.',
+};
+
 let lang = 'en';
 export const setLang = (l) => { lang = S[l] ? l : 'en'; document.documentElement.lang = lang; };
 export const getLang = () => lang;
@@ -294,4 +338,4 @@ export function t(key, vars = {}) {
   return s.replace(/\{(\w+)\}/g, (_, k) => vars[k] ?? '');
 }
 export const medicineName = (name) => (lang !== 'en' && MEDICINE_NAMES[name]?.[lang]) || name;
-export const LANGS = [['en', 'English'], ['hi', 'हिंदी'], ['mr', 'मराठी']];
+export const LANGS = [['en', 'English'], ['hi', 'हिंदी'], ['mr', 'मराठी'], ['bn', 'বাংলা (beta)'], ['te', 'తెలుగు (beta)']];

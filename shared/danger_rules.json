@@ -1,29 +1,34 @@
 {
-  "version": "2026-11-30",
+  "version": "2026-12-12",
   "note": "Fixed, rule-based danger-sign thresholds. These rules only flag cases for same-day PHC referral; they do not diagnose. Source: MoHFW MCP card / ASHA module danger signs. Thresholds must be reviewed by the district clinical team before field use.",
   "symptom_codes": {
-    "swelling_feet": { "en": "Swelling in feet", "hi": "पैरों में सूजन", "mr": "पायांना सूज" },
-    "swelling_face_hands": { "en": "Swelling of face or hands", "hi": "चेहरे या हाथों में सूजन", "mr": "चेहरा किंवा हातांना सूज" },
-    "severe_headache": { "en": "Severe headache", "hi": "तेज़ सिरदर्द", "mr": "तीव्र डोकेदुखी" },
-    "headache": { "en": "Headache", "hi": "सिरदर्द", "mr": "डोकेदुखी" },
-    "blurred_vision": { "en": "Blurred vision", "hi": "धुंधला दिखना", "mr": "अंधुक दिसणे" },
-    "bleeding": { "en": "Vaginal bleeding", "hi": "खून आना", "mr": "रक्तस्राव" },
-    "convulsions": { "en": "Convulsions / fits", "hi": "दौरे / झटके", "mr": "झटके / आकडी" },
-    "high_fever": { "en": "High fever", "hi": "तेज़ बुखार", "mr": "जास्त ताप" },
-    "fever": { "en": "Fever", "hi": "बुखार", "mr": "ताप" },
-    "severe_abdominal_pain": { "en": "Severe abdominal pain", "hi": "पेट में तेज़ दर्द", "mr": "पोटात तीव्र वेदना" },
-    "reduced_fetal_movement": { "en": "Reduced baby movement", "hi": "बच्चे का हिलना कम", "mr": "बाळाची हालचाल कमी" },
-    "leaking_fluid": { "en": "Leaking water", "hi": "पानी आना", "mr": "पाणी जाणे" },
-    "breathlessness": { "en": "Breathlessness", "hi": "सांस फूलना", "mr": "दम लागणे" },
-    "vomiting": { "en": "Vomiting", "hi": "उल्टी", "mr": "उलटी" },
-    "weakness": { "en": "Weakness / tiredness", "hi": "कमज़ोरी", "mr": "अशक्तपणा" },
-    "dizziness": { "en": "Dizziness", "hi": "चक्कर आना", "mr": "चक्कर येणे" },
-    "diarrhoea": { "en": "Diarrhoea", "hi": "दस्त", "mr": "जुलाब" },
-    "cough": { "en": "Cough", "hi": "खांसी", "mr": "खोकला" },
-    "fast_breathing": { "en": "Fast breathing", "hi": "तेज़ सांस", "mr": "जलद श्वास" },
-    "not_feeding": { "en": "Not feeding", "hi": "दूध न पीना", "mr": "दूध न पिणे" },
-    "lethargy": { "en": "Very sleepy / unconscious", "hi": "बहुत सुस्त / बेहोश", "mr": "खूप सुस्त / बेशुद्ध" },
-    "other": { "en": "Other", "hi": "अन्य", "mr": "इतर" }
+    "swelling_feet": { "en": "Swelling in feet", "hi": "पैरों में सूजन", "mr": "पायांना सूज", "bn": "পায়ে ফোলা", "te": "పాదాల వాపు" },
+    "swelling_face_hands": { "en": "Swelling of face or hands", "hi": "चेहरे या हाथों में सूजन", "mr": "चेहरा किंवा हातांना सूज", "bn": "মুখ বা হাতে ফোলা", "te": "ముఖం లేదా చేతుల వాపు" },
+    "severe_headache": { "en": "Severe headache", "hi": "तेज़ सिरदर्द", "mr": "तीव्र डोकेदुखी", "bn": "তীব্র মাথাব্যথা", "te": "తీవ్రమైన తలనొప్పి" },
+    "headache": { "en": "Headache", "hi": "सिरदर्द", "mr": "डोकेदुखी", "bn": "মাথাব্যথা", "te": "తలనొప్పి" },
+    "blurred_vision": { "en": "Blurred vision", "hi": "धुंधला दिखना", "mr": "अंधुक दिसणे", "bn": "চোখে ঝাপসা দেখা", "te": "కంటి చూపు మసకగా ఉండటం" },
+    "bleeding": { "en": "Vaginal bleeding", "hi": "खून आना", "mr": "रक्तस्राव", "bn": "রক্তক্ষরণ", "te": "రక్తస్రావం" },
+    "convulsions": { "en": "Convulsions / fits", "hi": "दौरे / झटके", "mr": "झटके / आकडी", "bn": "খিঁচুনি / ঝাঁকুনি", "te": "మూర్ఛలు / కుదుపులు" },
+    "high_fever": { "en": "High fever", "hi": "तेज़ बुखार", "mr": "जास्त ताप", "bn": "অনেক জ্বর", "te": "తీవ్రమైన జ్వరం" },
+    "fever": { "en": "Fever", "hi": "बुखार", "mr": "ताप", "bn": "জ্বর", "te": "జ్వరం" },
+    "severe_abdominal_pain": { "en": "Severe abdominal pain", "hi": "पेट में तेज़ दर्द", "mr": "पोटात तीव्र वेदना", "bn": "পেটে তীব্র ব্যথা", "te": "కడుపులో తీవ్రమైన నొప్పి" },
+    "reduced_fetal_movement": { "en": "Reduced baby movement", "hi": "बच्चे का हिलना कम", "mr": "बाळाची हालचाल कमी", "bn": "শিশুর নড়াচড়া কম", "te": "శిశువు కదలిక తక్కువ" },
+    "leaking_fluid": { "en": "Leaking water", "hi": "पानी आना", "mr": "पाणी जाणे", "bn": "জল ভাঙা / জল পড়া", "te": "ఉమ్మనీరు కారడం" },
+    "breathlessness": { "en": "Breathlessness", "hi": "सांस फूलना", "mr": "दम लागणे", "bn": "শ্বাসকষ্ট", "te": "ఊపిరి ఆడకపోవడం" },
+    "vomiting": { "en": "Vomiting", "hi": "उल्टी", "mr": "उलटी", "bn": "বমি", "te": "వాంతులు" },
+    "weakness": { "en": "Weakness / tiredness", "hi": "कमज़ोरी", "mr": "अशक्तपणा", "bn": "দুর্বলতা", "te": "బలహీనత" },
+    "dizziness": { "en": "Dizziness", "hi": "चक्कर आना", "mr": "चक्कर येणे", "bn": "মাথা ঘোরা", "te": "తల తిరగడం" },
+    "diarrhoea": { "en": "Diarrhoea", "hi": "दस्त", "mr": "जुलाब", "bn": "পাতলা পায়খানা", "te": "విరేచనాలు" },
+    "cough": { "en": "Cough", "hi": "खांसी", "mr": "खोकला", "bn": "কাশি", "te": "దగ్గు" },
+    "fast_breathing": { "en": "Fast breathing", "hi": "तेज़ सांस", "mr": "जलद श्वास", "bn": "দ্রুত শ্বাস", "te": "వేగంగా శ్వాస తీసుకోవడం" },
+    "not_feeding": { "en": "Not feeding", "hi": "दूध न पीना", "mr": "दूध न पिणे", "bn": "দুধ না খাওয়া", "te": "పాలు తాగకపోవడం" },
+    "lethargy": { "en": "Very sleepy / unconscious", "hi": "बहुत सुस्त / बेहोश", "mr": "खूप सुस्त / बेशुद्ध", "bn": "খুব ঝিমুনি / অজ্ঞান", "te": "చాలా నిద్రమత్తు / స్పృహ లేకపోవడం" },
+    "jaundice": { "en": "Yellow skin or eyes (jaundice)", "hi": "त्वचा या आँखें पीली", "mr": "त्वचा किंवा डोळे पिवळे", "bn": "ত্বক বা চোখ হলুদ", "te": "చర్మం లేదా కళ్లు పసుపు రంగు" },
+    "hypothermia": { "en": "Baby cold to touch", "hi": "बच्चा छूने पर ठंडा", "mr": "बाळ स्पर्शाला थंड", "bn": "শিশুর শরীর ঠান্ডা", "te": "శిశువు ముట్టుకుంటే చల్లగా ఉండటం" },
+    "umbilical_infection": { "en": "Redness or pus at the cord stump", "hi": "नाभि पर लालिमा या मवाद", "mr": "नाळेवर लालसरपणा किंवा पू", "bn": "নাভিতে লালচে ভাব বা পুঁজ", "te": "బొడ్డు వద్ద ఎరుపు లేదా చీము" },
+    "chest_indrawing": { "en": "Chest pulling in when breathing", "hi": "सांस लेते समय छाती धँसना", "mr": "श्वास घेताना छाती आत ओढली जाणे", "bn": "শ্বাসের সময় বুক ভেতরে ঢোকা", "te": "శ్వాస తీసుకునేటప్పుడు ఛాతీ లోపలికి పోవడం" },
+    "foul_discharge": { "en": "Foul-smelling discharge", "hi": "बदबूदार स्राव", "mr": "दुर्गंधीयुक्त स्राव", "bn": "দুর্গন্ধযুক্ত স্রাব", "te": "దుర్వాసనతో కూడిన స్రావం" },
+    "other": { "en": "Other", "hi": "अन्य", "mr": "इतर", "bn": "অন্যান্য", "te": "ఇతర" }
   },
   "refer_today_symptoms": [
     "swelling_face_hands",
@@ -38,7 +43,12 @@
     "breathlessness",
     "fast_breathing",
     "not_feeding",
-    "lethargy"
+    "lethargy",
+    "jaundice",
+    "hypothermia",
+    "umbilical_infection",
+    "chest_indrawing",
+    "foul_discharge"
   ],
   "watch_symptoms": ["swelling_feet", "headache", "fever", "vomiting", "dizziness", "diarrhoea", "weakness"],
   "thresholds": {
@@ -49,13 +59,15 @@
     "hb_refer_below": 7,
     "hb_watch_below": 10,
     "muac_refer_below_cm": 11.5,
-    "muac_watch_below_cm": 12.5
+    "muac_watch_below_cm": 12.5,
+    "birth_weight_refer_below_kg": 1.8,
+    "birth_weight_watch_below_kg": 2.5
   },
   "combinations": [
     {
       "id": "preeclampsia_pattern",
       "when_bp_high_and_any": ["swelling_feet", "swelling_face_hands", "headache", "severe_headache", "blurred_vision"],
-      "label": { "en": "High BP with swelling or headache", "hi": "हाई बीपी के साथ सूजन या सिरदर्द", "mr": "उच्च रक्तदाबासोबत सूज किंवा डोकेदुखी" }
+      "label": { "en": "High BP with swelling or headache", "hi": "हाई बीपी के साथ सूजन या सिरदर्द", "mr": "उच्च रक्तदाबासोबत सूज किंवा डोकेदुखी", "bn": "উচ্চ রক্তচাপের সঙ্গে ফোলা বা মাথাব্যথা", "te": "అధిక రక్తపోటుతో వాపు లేదా తలనొప్పి" }
     }
   ]
 }

@@ -37,7 +37,8 @@ TTS_MODEL = os.environ.get("GEMINI_TTS_MODEL", "gemini-3.8-flash-lite-tts")
 ENABLED = bool(PROJECT)
 os.environ.setdefault("GOOGLE_GENAI_USE_VERTEXAI", "TRUE")
 
-LANG_NAMES = {"en": "English", "hi": "Hindi (Devanagari script)", "mr": "Marathi (Devanagari script)"}
+LANG_NAMES = {"en": "English", "hi": "Hindi (Devanagari script)", "mr": "Marathi (Devanagari script)",
+              "bn": "Bengali (Bengali script)", "te": "Telugu (Telugu script)"}
 SymptomCode = Literal[tuple(rules.RULES["symptom_codes"].keys())]  # type: ignore[valid-type]
 
 
@@ -57,6 +58,10 @@ class VisitFields(BaseModel):
     hemoglobin: Optional[float] = Field(None, description="Hb in g/dL if stated")
     muac_cm: Optional[float] = Field(None, description="Child mid-upper-arm circumference in cm")
     child_age_months: Optional[int] = None
+    birth_weight_kg: Optional[float] = Field(None, description="A newborn's weight at birth in kg, only if said as the birth weight")
+    vaccines_given: list[str] = Field(default_factory=list, description=(
+        "Vaccine doses the worker says were given, as codes: bcg, opv0, hepb0, opv1, penta1, rvv1, fipv1, pcv1, opv2, penta2, rvv2, "
+        "opv3, penta3, rvv3, fipv2, pcv2, mr1, pcvb, vita1, mr2, dptb1, opvb. Only doses actually stated; never guess a dose number."))
     symptoms: list[SymptomCode] = Field(default_factory=list, description="Symptoms the person HAS")  # type: ignore[valid-type]
     denied_symptoms: list[SymptomCode] = Field(default_factory=list, description="Symptoms explicitly said to be absent")  # type: ignore[valid-type]
     symptom_notes: list[str] = Field(default_factory=list, description="Any symptom not covered by codes, in English")
@@ -266,7 +271,7 @@ def _genai():
 
 async def transcribe(audio: bytes, mime: str, lang: str) -> str:
     from google.genai import types
-    script = {"hi": "Devanagari (Hindi)", "mr": "Devanagari (Marathi)"}.get(lang, "the speaker's own script")
+    script = {"hi": "Devanagari (Hindi)", "mr": "Devanagari (Marathi)", "bn": "Bengali script", "te": "Telugu script"}.get(lang, "the speaker's own script")
     prompt = (f"Transcribe this short voice note from an Indian health worker verbatim. Expected language: "
               f"{LANG_NAMES.get(lang, 'English')}; it may mix in English words. Write Hindi/Marathi words in {script}, "
               "English words in Latin letters, numbers as digits. Output only the transcript.")
@@ -276,13 +281,59 @@ async def transcribe(audio: bytes, mime: str, lang: str) -> str:
     return (resp.text or "").strip()
 
 
+class PaperRow(BaseModel):
+    row_text: str = Field(description="The row exactly as written, on one line")
+    date: Optional[str] = Field(None, description="Visit date as YYYY-MM-DD if written on the row or the page header; day first (dd/mm) in India")
+    patient_name: Optional[str] = Field(None, description="Name as written, in its own script")
+    patient_name_latin: Optional[str] = None
+    beneficiary_type: Optional[Literal["pregnant", "child", "mother", "other"]] = None
+    pregnancy_months: Optional[int] = None
+    systolic: Optional[int] = None
+    diastolic: Optional[int] = None
+    weight_kg: Optional[float] = None
+    hemoglobin: Optional[float] = None
+    muac_cm: Optional[float] = None
+    child_age_months: Optional[int] = None
+    symptoms: list[SymptomCode] = Field(default_factory=list)  # type: ignore[valid-type]
+    medicines: list[Medicine] = Field(default_factory=list)
+    notes: Optional[str] = Field(None, description="Anything else written, short English")
+    confidence: Literal["high", "medium", "low"] = Field(description="low if handwriting, digits or the name were hard to read")
+
+
+class PaperPage(BaseModel):
+    rows: list[PaperRow] = Field(default_factory=list)
+    page_note: Optional[str] = Field(None, description="One short sentence if the page is not a visit register or is mostly unreadable")
+
+
+PAPER_INSTRUCTION = """You read a photo of a page from a paper register kept by an Indian ASHA or Anganwadi worker.
+Return one row per visit line that has a person's name or any recorded value. Rules:
+- Copy only what is written. Never guess, fill gaps, infer, diagnose or correct. Unknown -> null.
+- A digit you cannot read confidently stays null and the row's confidence is "low".
+- Dates are day first. Use the row's date, else the page's date, else null.
+- Skip blank rows, headings, totals and anything that is not a visit line.
+- Map symptoms to the closest code only if they are written. Medicines in English with quantity if written.
+- Blood pressure "140/90" or "140 90" -> systolic 140, diastolic 90.
+- If the page is not a health register, return no rows and say so in page_note."""
+
+
+async def read_register_photo(image: bytes, mime: str, lang: str) -> dict:
+    from google.genai import types
+    resp = await asyncio.wait_for(_genai().aio.models.generate_content(
+        model=MODEL,
+        contents=[types.Part.from_bytes(data=image, mime_type=mime), f"The worker mostly writes {LANG_NAMES.get(lang, 'English')}."],
+        config=types.GenerateContentConfig(temperature=0, system_instruction=PAPER_INSTRUCTION,
+                                           response_mime_type="application/json", response_schema=PaperPage)), timeout=60)
+    return PaperPage.model_validate_json(resp.text).model_dump()
+
+
 async def tts(text: str, lang: str) -> bytes:
     from google.genai import types
     key = hashlib.sha1(f"{lang}|{text}".encode()).hexdigest()
     if key in _tts_cache:
         _tts_cache.move_to_end(key)
         return _tts_cache[key]
-    style = {"hi": "Say warmly and clearly, in natural Hindi", "mr": "Say warmly and clearly, in natural Marathi"}.get(
+    style = {"hi": "Say warmly and clearly, in natural Hindi", "mr": "Say warmly and clearly, in natural Marathi",
+             "bn": "Say warmly and clearly, in natural Bengali", "te": "Say warmly and clearly, in natural Telugu"}.get(
         lang, "Say warmly and clearly, in Indian English")
     resp = await asyncio.wait_for(_genai().aio.models.generate_content(
         model=TTS_MODEL, contents=f"{style}: {text}",

@@ -1,0 +1,32 @@
+{
+  "version": "2026-12-12",
+  "note": "Routine childhood doses of India's Universal Immunization Programme (UIP), as listed in the MoHFW/NHM national immunization schedule. Rotavirus and PCV run only where the district has introduced them, and JE only in endemic districts, so JE is not included. The district immunization officer must confirm the doses and ages for the district before field use. This lists doses and due dates; it does not advise on any child's care.",
+  "late_grace_days": 28,
+  "doses": [
+    { "code": "bcg",    "due_days": 0,   "late_after_days": 365, "name": { "en": "BCG", "hi": "बीसीजी", "mr": "बीसीजी" } },
+    { "code": "opv0",   "due_days": 0,   "late_after_days": 15,  "name": { "en": "OPV 0 (polio drops)", "hi": "ओपीवी 0 (पोलियो)", "mr": "ओपीव्ही 0 (पोलिओ)" } },
+    { "code": "hepb0",  "due_days": 0,   "late_after_days": 1,   "name": { "en": "Hepatitis B birth dose", "hi": "हेपेटाइटिस बी (जन्म पर)", "mr": "हेपॅटायटिस बी (जन्मावेळी)" } },
+    { "code": "opv1",   "due_days": 42,  "name": { "en": "OPV 1", "hi": "ओपीवी 1", "mr": "ओपीव्ही 1" } },
+    { "code": "penta1", "due_days": 42,  "name": { "en": "Pentavalent 1", "hi": "पेंटावैलेंट 1", "mr": "पेंटाव्हॅलेंट 1" } },
+    { "code": "rvv1",   "due_days": 42,  "name": { "en": "Rotavirus 1", "hi": "रोटावायरस 1", "mr": "रोटाव्हायरस 1" } },
+    { "code": "fipv1",  "due_days": 42,  "name": { "en": "fIPV 1", "hi": "एफआईपीवी 1", "mr": "एफआयपीव्ही 1" } },
+    { "code": "pcv1",   "due_days": 42,  "name": { "en": "PCV 1", "hi": "पीसीवी 1", "mr": "पीसीव्ही 1" } },
+    { "code": "opv2",   "due_days": 70,  "name": { "en": "OPV 2", "hi": "ओपीवी 2", "mr": "ओपीव्ही 2" } },
+    { "code": "penta2", "due_days": 70,  "name": { "en": "Pentavalent 2", "hi": "पेंटावैलेंट 2", "mr": "पेंटाव्हॅलेंट 2" } },
+    { "code": "rvv2",   "due_days": 70,  "name": { "en": "Rotavirus 2", "hi": "रोटावायरस 2", "mr": "रोटाव्हायरस 2" } },
+    { "code": "opv3",   "due_days": 98,  "name": { "en": "OPV 3", "hi": "ओपीवी 3", "mr": "ओपीव्ही 3" } },
+    { "code": "penta3", "due_days": 98,  "name": { "en": "Pentavalent 3", "hi": "पेंटावैलेंट 3", "mr": "पेंटाव्हॅलेंट 3" } },
+    { "code": "rvv3",   "due_days": 98,  "name": { "en": "Rotavirus 3", "hi": "रोटावायरस 3", "mr": "रोटाव्हायरस 3" } },
+    { "code": "fipv2",  "due_days": 98,  "name": { "en": "fIPV 2", "hi": "एफआईपीवी 2", "mr": "एफआयपीव्ही 2" } },
+    { "code": "pcv2",   "due_days": 98,  "name": { "en": "PCV 2", "hi": "पीसीवी 2", "mr": "पीसीव्ही 2" } },
+    { "code": "mr1",    "due_days": 274, "late_after_days": 365, "name": { "en": "Measles-Rubella 1", "hi": "खसरा-रूबेला 1", "mr": "गोवर-रुबेला 1" } },
+    { "code": "pcvb",   "due_days": 274, "late_after_days": 365, "name": { "en": "PCV booster", "hi": "पीसीवी बूस्टर", "mr": "पीसीव्ही बूस्टर" } },
+    { "code": "vita1",  "due_days": 274, "late_after_days": 365, "name": { "en": "Vitamin A (1st dose)", "hi": "विटामिन ए (पहली खुराक)", "mr": "जीवनसत्त्व अ (पहिली मात्रा)" } },
+    { "code": "mr2",    "due_days": 487, "late_after_days": 730, "name": { "en": "Measles-Rubella 2", "hi": "खसरा-रूबेला 2", "mr": "गोवर-रुबेला 2" } },
+    { "code": "dptb1",  "due_days": 487, "late_after_days": 730, "name": { "en": "DPT booster 1", "hi": "डीपीटी बूस्टर 1", "mr": "डीपीटी बूस्टर 1" } },
+    { "code": "opvb",   "due_days": 487, "late_after_days": 730, "name": { "en": "OPV booster", "hi": "ओपीवी बूस्टर", "mr": "ओपीव्ही बूस्टर" } }
+  ],
+  "postnatal_visit_days": [3, 7, 14, 21, 28, 42],
+  "postnatal_visit_days_home_birth": [1, 3, 7, 14, 21, 28, 42],
+  "postnatal_note": "Home-based newborn care visits on these days after delivery (HBNC). A home birth adds a day-1 visit."
+}

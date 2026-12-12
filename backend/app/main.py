@@ -10,23 +10,26 @@ import json
 import logging
 import os
 import secrets
+import sqlite3
+import tempfile
 from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Optional
 
-from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile, WebSocket
+from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile, WebSocket
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
-from . import agent, fallback, ivr, live, reports, rules, seed, store
+from . import agent, childcare, fallback, ivr, live, notify, overview, reports, rules, security, seed, snapshot, store
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
 log = logging.getLogger("bolti")
 ROOT = Path(__file__).resolve().parents[2]
 WEB = ROOT / "web"
 DEMO = os.environ.get("BOLTI_DEMO", "true").lower() != "false"
-VERSION = "1.3.0"
+VERSION = "1.4.0"
 ALERT_PHONE = os.environ.get("ALERT_WHATSAPP_NUMBER", "").strip()
 
 
@@ -44,12 +47,19 @@ def _phones(obj):
 
 @asynccontextmanager
 async def lifespan(_app):
+    snapshot.restore_if_missing(store.DB_PATH)
     store.db()
     seed.seed()
     if not store.meta("secret"):
         store.set_meta("secret", secrets.token_hex(32))
+    if not DEMO:
+        weak = [u["id"] for u in store.list_users() if store.check_pin(u["id"], seed.DEMO_PINS.get(u["id"], "\0"))]
+        if weak:
+            log.error("BOLTI_DEMO is off but these accounts still use the demo PIN: %s. Change them with POST /api/me/pin.", ", ".join(weak))
     log.info("Bolti Diary %s ready. Gemini: %s (%s)", VERSION, "on" if agent.ENABLED else "off - offline fallbacks", agent.MODEL)
+    snapshot.start(store.db, store._lock)
     yield
+    snapshot.stop(store.db, store._lock)
 
 
 app = FastAPI(title="Bolti Diary", version=VERSION, docs_url="/api/docs", openapi_url="/api/openapi.json", lifespan=lifespan)
@@ -69,17 +79,29 @@ async def security_headers(request, call_next):
 # ------------------------------------------------------------------ auth (role-based access)
 
 def _sign(user_id: str) -> str:
-    sig = hmac.new(store.meta("secret").encode(), user_id.encode(), hashlib.sha256).hexdigest()[:32]
-    return base64.urlsafe_b64encode(f"{user_id}.{sig}".encode()).decode()
+    return security.sign_token(store.meta("secret"), user_id)
+
+
+def _ip(request: Request | None) -> str:
+    if request is None:
+        return ""
+    fwd = request.headers.get("x-forwarded-for", "")
+    return (fwd.split(",")[0].strip() if fwd else (request.client.host if request.client else ""))[:64]
+
+
+def _audit(user: dict | None, action: str, target: str = "", detail: dict | None = None, request: Request | None = None) -> None:
+    try:
+        store.audit(user["id"] if user else None, user["role"] if user else None, action, target, detail, _ip(request))
+    except Exception as e:  # the audit trail must never break the request it records
+        log.warning("audit failed: %s", e)
 
 
 def current_user(authorization: str = Header("")) -> dict:
-    try:
-        raw = base64.urlsafe_b64decode(authorization.removeprefix("Bearer ").strip().encode()).decode()
-        user_id, sig = raw.rsplit(".", 1)
-    except Exception:
+    token = authorization.removeprefix("Bearer ").strip()
+    if not token:
         raise HTTPException(401, "Please sign in.")
-    if not hmac.compare_digest(_sign(user_id), authorization.removeprefix("Bearer ").strip()):
+    user_id = security.read_token(store.meta("secret"), token)
+    if not user_id:
         raise HTTPException(401, "Please sign in again.")
     user = store.get_user(user_id)
     if not user:
@@ -100,8 +122,17 @@ def supervisor_only(user: dict = Depends(current_user)) -> dict:
     return user
 
 
+LANGS_SUPPORTED = ("en", "hi", "mr", "bn", "te")
+LANGS_FALLBACK = ("en", "hi", "mr")  # languages the built-in (no-Gemini) texts are written in
+
+
 def _lang(lang: str | None) -> str:
-    return (lang or "en")[:2] if (lang or "en")[:2] in ("en", "hi", "mr") else "en"
+    return (lang or "en")[:2] if (lang or "en")[:2] in LANGS_SUPPORTED else "en"
+
+
+def _fb_lang(lang: str) -> str:
+    """The language for text written in advance (briefing, answers, HMIS labels): English where there is no translation."""
+    return lang if lang in LANGS_FALLBACK else "en"
 
 
 # ------------------------------------------------------------------ public
@@ -111,6 +142,7 @@ def health() -> dict:
     return {"ok": True, "version": VERSION, "ai": agent.ENABLED, "model": agent.MODEL if agent.ENABLED else None,
             "agent": "Google ADK", "demo": DEMO,
             "time_model": {"min_per_entry": store.MIN_PER_ENTRY, "spoken_min_per_visit": store.SPOKEN_MIN_PER_VISIT},
+            "storage_snapshot": snapshot.enabled(), "alert_delivery": notify.PROVIDER,
             "phone_line": bool(os.environ.get("BOLTI_PHONE_NUMBER")), "phone_number": os.environ.get("BOLTI_PHONE_NUMBER") or None}
 
 
@@ -121,7 +153,9 @@ def get_rules() -> dict:
 
 @app.get("/api/login-options")
 def login_options() -> list[dict]:
-    return [{**u, "demo_pin": store.get_user(u["id"])["pin"] if DEMO else None} for u in store.list_users()]
+    # The demo PIN is shown only in demo mode, and only while the account still uses it.
+    return [{**u, "demo_pin": seed.DEMO_PINS.get(u["id"]) if DEMO and store.check_pin(u["id"], seed.DEMO_PINS.get(u["id"], "")) else None}
+            for u in store.list_users()]
 
 
 class Login(BaseModel):
@@ -130,11 +164,42 @@ class Login(BaseModel):
 
 
 @app.post("/api/login")
-def login(body: Login) -> dict:
+def login(body: Login, request: Request) -> dict:
+    wait = security.locked_for(body.user_id)
+    if wait:
+        _audit(None, "login_locked", body.user_id, {"seconds": wait}, request)
+        raise HTTPException(429, f"Too many wrong PINs. Try again in {max(1, wait // 60)} min.", headers={"Retry-After": str(wait)})
     user = store.get_user(body.user_id)
-    if not user or not hmac.compare_digest(user["pin"], body.pin.strip()):
+    if not user or not security.verify_pin(user["pin"], body.pin.strip()):
+        security.record_failure(body.user_id)
+        _audit(None, "login_failed", body.user_id, {}, request)
         raise HTTPException(401, "Wrong PIN.")
-    return {"token": _sign(user["id"]), "user": {k: user[k] for k in ("id", "name", "role", "village", "language")}}
+    security.clear_failures(body.user_id)
+    _audit(user, "login", user["id"], {}, request)
+    on_demo_pin = security.verify_pin(user["pin"], seed.DEMO_PINS.get(user["id"], "\0"))
+    return {"token": _sign(user["id"]), "user": {k: user[k] for k in ("id", "name", "role", "village", "language")},
+            "must_change_pin": bool(on_demo_pin and not DEMO)}
+
+
+class PinChange(BaseModel):
+    old_pin: str
+    new_pin: str
+
+
+@app.post("/api/me/pin")
+def change_pin(body: PinChange, request: Request, user: dict = Depends(current_user)) -> dict:
+    wait = security.locked_for(user["id"])
+    if wait:
+        raise HTTPException(429, "Too many wrong PINs. Try again later.")
+    if not security.verify_pin(user["pin"], body.old_pin.strip()):
+        security.record_failure(user["id"])
+        raise HTTPException(401, "Wrong PIN.")
+    new = body.new_pin.strip()
+    if not security.valid_new_pin(new):
+        raise HTTPException(400, "Use 4 to 6 digits that are not all the same or a straight run like 1234.")
+    store.set_pin(user["id"], new)
+    _audit(user, "pin_changed", user["id"], {}, request)
+    return {"ok": True}
 
 
 @app.get("/api/me")
@@ -164,6 +229,8 @@ def beneficiary(bid: str, user: dict = Depends(current_user)) -> dict:
     if not b or (user["role"] == "worker" and b["worker_id"] != user["id"]):
         raise HTTPException(404, "Not found.")
     b["care_gaps"] = next((g["gaps"] for g in store.care_gaps(b["worker_id"]) if g["beneficiary"]["id"] == bid), [])
+    if user["role"] != "worker":
+        _audit(user, "view_person", bid)
     return _phones(b)
 
 
@@ -186,10 +253,11 @@ async def extract(body: ExtractIn, user: dict = Depends(worker_only)) -> Any:
         log.warning("extract failed: %s", e)
         return JSONResponse({"error": "Gemini extraction failed.", "fallback": True}, status_code=503)
     match = store.find_beneficiary(user["id"], fields.get("patient_name"), fields.get("patient_name_latin"))
-    risk = rules.evaluate_with_history(fields, store.bp_history(match["id"])) if match else rules.evaluate(fields)
+    risk = (rules.evaluate_with_history(fields, store.bp_history(match["id"]), kind=match["kind"], age_months=match.get("age_months"))
+            if match else rules.evaluate(fields))
     return {"fields": fields, "risk": risk, "source": "gemini",
             "match": {"id": match["id"], "name": match["name"], "current_months": match["current_months"],
-                      "last_visit_at": match["last_visit_at"]} if match else None}
+                      "last_visit_at": match["last_visit_at"], "kind": match["kind"], "age_months": match.get("age_months")} if match else None}
 
 
 class MatchIn(BaseModel):
@@ -201,7 +269,7 @@ class MatchIn(BaseModel):
 def match(body: MatchIn, user: dict = Depends(worker_only)) -> dict:
     m = store.find_beneficiary(user["id"], body.name, body.name_latin)
     return {"history": store.bp_history(m["id"])[-3:] if m else [], "match": {"id": m["id"], "name": m["name"], "current_months": m["current_months"],
-                      "last_visit_at": m["last_visit_at"]} if m else None}
+                      "last_visit_at": m["last_visit_at"], "kind": m["kind"], "age_months": m.get("age_months")} if m else None}
 
 
 class VisitIn(BaseModel):
@@ -213,10 +281,33 @@ class VisitIn(BaseModel):
     recorded_at: Optional[str] = None
     source: str = "voice"
 
+    @field_validator("recorded_at")
+    @classmethod
+    def _recorded_at(cls, v: Optional[str]) -> Optional[str]:
+        if not v:
+            return None
+        try:
+            dt = datetime.fromisoformat(v.replace("Z", "+00:00"))
+        except ValueError:
+            raise ValueError("recorded_at must be an ISO date or time")
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        now = datetime.now(timezone.utc)
+        if dt > now + timedelta(days=1):
+            raise ValueError("recorded_at cannot be in the future")
+        if dt < now - timedelta(days=400):
+            raise ValueError("recorded_at is more than 400 days ago")
+        return dt.isoformat(timespec="seconds")
+
 
 @app.post("/api/visits")
-def save_visit(body: VisitIn, user: dict = Depends(worker_only)) -> dict:
-    return _phones(store.save_visit(user["id"], body.model_dump()))
+def save_visit(body: VisitIn, background: BackgroundTasks, user: dict = Depends(worker_only)) -> dict:
+    out = store.save_visit(user["id"], body.model_dump())
+    if not out.get("duplicate"):
+        _audit(user, "visit_saved", out.get("id", ""), {"source": body.source, "risk": (out.get("risk") or {}).get("level")})
+        if out.get("alert_id"):
+            background.add_task(notify.notify_alert, out["alert_id"])
+    return _phones(out)
 
 
 @app.get("/api/visits")
@@ -280,6 +371,7 @@ def remove_visit(vid: str, body: RemoveIn, user: dict = Depends(worker_only)) ->
         raise HTTPException(400, str(e))
     if out is None:
         raise HTTPException(404, "Not found.")
+    _audit(user, "visit_removed", vid, {"reason": body.reason})
     return _phones(out)
 
 
@@ -288,6 +380,7 @@ def restore_visit(vid: str, user: dict = Depends(supervisor_only)) -> dict:
     out = store.restore_visit(vid, by=user["id"])
     if out is None:
         raise HTTPException(404, "Not found.")
+    _audit(user, "visit_restored", vid)
     return _phones(out)
 
 
@@ -303,6 +396,7 @@ def register(register: str, format: str = "json", user: dict = Depends(current_u
     rows = store.list_register(register, user["id"] if user["role"] == "worker" else None)
     if format != "csv":
         return rows
+    _audit(user, "export_register_csv", register, {"rows": len(rows)})
     buf = io.StringIO()
     keys = sorted({k for r in rows for k in r["data"]})
     w = csv.writer(buf)
@@ -333,9 +427,32 @@ def update_alert(alert_id: str, body: AlertUpdate, user: dict = Depends(current_
     if user["role"] == "worker" and body.status == "resolved":
         raise HTTPException(403, "Only a supervisor can close a referral.")
     try:
-        return _phones(store.update_alert(alert_id, body.status, user["id"], body.note[:300]))
+        out = store.update_alert(alert_id, body.status, user["id"], body.note[:300])
     except ValueError as e:
         raise HTTPException(400, str(e))
+    _audit(user, "alert_" + body.status, alert_id)
+    return _phones(out)
+
+
+def _alert_for(alert_id: str, user: dict) -> dict:
+    current = next((a for a in store.list_alerts() if a["id"] == alert_id), None)
+    if not current or (user["role"] == "worker" and current["worker_id"] != user["id"]):
+        raise HTTPException(404, "Not found.")
+    return current
+
+
+@app.get("/api/alerts/{alert_id}/notifications")
+def alert_notifications(alert_id: str, user: dict = Depends(current_user)) -> list[dict]:
+    _alert_for(alert_id, user)
+    return notify.list_for_alert(alert_id)
+
+
+@app.post("/api/alerts/{alert_id}/notify")
+def resend_alert(alert_id: str, background: BackgroundTasks, user: dict = Depends(current_user)) -> dict:
+    _alert_for(alert_id, user)
+    background.add_task(notify.notify_alert, alert_id)
+    _audit(user, "alert_resent", alert_id)
+    return {"queued": True, "provider": notify.PROVIDER}
 
 
 @app.get("/api/briefing")
@@ -348,7 +465,7 @@ async def briefing(lang: str = "en", user: dict = Depends(worker_only)) -> dict:
             text, source = await agent.briefing_text(facts, lang, user["id"]), "gemini"
         except Exception as e:
             log.warning("briefing failed: %s", e)
-    return {"text": text or fallback.briefing_text(facts, lang), "facts": facts, "source": source,
+    return {"text": text or fallback.briefing_text(facts, _fb_lang(lang)), "facts": facts, "source": source,
             "due": store.due_today(user["id"]), "alerts": store.list_alerts(user["id"], "active")}
 
 
@@ -367,7 +484,39 @@ async def ask(body: AskIn, user: dict = Depends(worker_only)) -> dict:
             return {"answer": await agent.ask(q, lang, user["id"]), "source": "gemini"}
         except Exception as e:
             log.warning("ask failed: %s", e)
-    return {"answer": fallback.answer(q, lang, user["id"]), "source": "rules"}
+    return {"answer": fallback.answer(q, _fb_lang(lang), user["id"]), "source": "rules"}
+
+
+PHOTO_TYPES = ("image/jpeg", "image/png", "image/webp", "image/heic", "image/heif")
+PHOTO_FIELDS = ("patient_name", "patient_name_latin", "beneficiary_type", "pregnancy_months", "systolic", "diastolic",
+                "weight_kg", "hemoglobin", "muac_cm", "child_age_months", "symptoms", "medicines", "notes")
+
+
+@app.post("/api/import/photo")
+async def import_photo(image: UploadFile = File(...), lang: str = Form("en"), user: dict = Depends(worker_only)) -> dict:
+    """Read a photo of a paper register page into draft visits. Nothing is saved: the worker checks each row and taps Save.
+    The photo itself is not stored."""
+    if not agent.ENABLED:
+        raise HTTPException(503, "Gemini is not configured.")
+    if (image.content_type or "") not in PHOTO_TYPES:
+        raise HTTPException(415, "Send a JPEG, PNG, WebP or HEIC photo.")
+    data = await image.read()
+    if len(data) > 8_000_000:
+        raise HTTPException(413, "The photo is too large.")
+    try:
+        page = await agent.read_register_photo(data, image.content_type, _lang(lang))
+    except Exception as e:
+        log.warning("photo import failed: %s", e)
+        raise HTTPException(502, "Could not read the photo. Try a clearer, well-lit photo of one page.")
+    rows = []
+    for i, r in enumerate((page.get("rows") or [])[:40]):
+        fields = {k: r[k] for k in PHOTO_FIELDS if r.get(k) not in (None, [], "")}
+        m = store.find_beneficiary(user["id"], fields.get("patient_name"), fields.get("patient_name_latin"))
+        rows.append({"index": i, "row_text": r.get("row_text", ""), "date": r.get("date"), "confidence": r.get("confidence", "low"),
+                     "fields": fields, "risk": rules.evaluate(fields),
+                     "match": {"id": m["id"], "name": m["name"]} if m else None})
+    _audit(user, "photo_imported", "", {"rows": len(rows)})
+    return {"rows": rows, "note": page.get("page_note"), "source": "gemini"}
 
 
 @app.post("/api/transcribe")
@@ -408,7 +557,7 @@ def hmis(month: Optional[str] = None, format: str = "json", lang: str = "en", us
     rep = reports.hmis_month(user["id"] if user["role"] == "worker" else None, month)
     if format != "csv":
         return rep
-    lang = _lang(lang)
+    lang = _fb_lang(_lang(lang))
     buf = io.StringIO()
     w = csv.writer(buf)
     w.writerow(["HMIS-style monthly summary", rep["month"], "Bolti Diary", user["name"], user.get("village") or ""])
@@ -512,6 +661,137 @@ def supervisor(user: dict = Depends(supervisor_only)) -> dict:
                        "visits_today": sum(w["stats"]["visits_today"] for w in workers)}}
 
 
+# ------------------------------------------------------------------ children and postnatal care
+
+@app.get("/api/schedule/vaccines")
+def vaccine_schedule() -> dict:
+    return childcare.SCHEDULE
+
+
+class VaccineIn(BaseModel):
+    code: str
+    given_on: Optional[str] = None
+
+
+@app.post("/api/beneficiaries/{bid}/vaccinations")
+def give_vaccine(bid: str, body: VaccineIn, user: dict = Depends(worker_only)) -> dict:
+    try:
+        out = store.record_vaccination(user["id"], bid, body.code, body.given_on, by=user["id"])
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    if out is None:
+        raise HTTPException(404, "Not found.")
+    _audit(user, "vaccine_given", bid, {"code": body.code})
+    return _phones(out)
+
+
+@app.delete("/api/beneficiaries/{bid}/vaccinations/{code}")
+def undo_vaccine(bid: str, code: str, user: dict = Depends(worker_only)) -> dict:
+    out = store.undo_vaccination(user["id"], bid, code, by=user["id"])
+    if out is None:
+        raise HTTPException(404, "Not found.")
+    _audit(user, "vaccine_undone", bid, {"code": code})
+    return _phones(out)
+
+
+class DeliveryIn(BaseModel):
+    outcome: str
+    delivered_on: Optional[str] = None
+    place: str = "institution"
+    baby_name: Optional[str] = Field(None, max_length=80)
+    baby_sex: Optional[str] = None
+    birth_weight_kg: Optional[float] = None
+    mother_symptoms: list[str] = []
+    baby_symptoms: list[str] = []
+    birth_doses_given: bool = False
+
+
+@app.post("/api/beneficiaries/{bid}/delivery")
+def record_delivery(bid: str, body: DeliveryIn, background: BackgroundTasks, user: dict = Depends(worker_only)) -> dict:
+    try:
+        out = store.record_delivery(user["id"], bid, body.model_dump(), by=user["id"])
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    if out is None:
+        raise HTTPException(404, "Not found.")
+    _audit(user, "delivery_recorded", bid, {"outcome": body.outcome})
+    background.add_task(notify.notify_pending, [bid, (out.get("baby") or {}).get("id", "")])
+    return _phones(out)
+
+
+# ------------------------------------------------------------------ privacy and audit
+
+class ConsentIn(BaseModel):
+    given: bool = True
+
+
+@app.post("/api/beneficiaries/{bid}/consent")
+def consent(bid: str, body: ConsentIn, user: dict = Depends(worker_only)) -> dict:
+    out = store.set_consent(user["id"], bid, body.given, by=user["id"])
+    if out is None:
+        raise HTTPException(404, "Not found.")
+    _audit(user, "consent_given" if body.given else "consent_withdrawn", bid)
+    return _phones(out)
+
+
+@app.get("/api/beneficiaries/{bid}/export")
+def export_person(bid: str, user: dict = Depends(worker_only)) -> Response:
+    data = store.export_beneficiary(user["id"], bid)
+    if data is None:
+        raise HTTPException(404, "Not found.")
+    _audit(user, "person_exported", bid)
+    return Response(json.dumps(data, ensure_ascii=False, indent=2), media_type="application/json",
+                    headers={"Content-Disposition": f'attachment; filename="bolti-{bid}-records.json"'})
+
+
+@app.delete("/api/beneficiaries/{bid}")
+def erase_person(bid: str, confirm: str = "", user: dict = Depends(worker_only)) -> dict:
+    """Permanently erase one person and every record linked to her. Needs ?confirm=erase."""
+    if confirm != "erase":
+        raise HTTPException(400, "Add ?confirm=erase to permanently delete this person and all her records.")
+    counts = store.erase_beneficiary(user["id"], bid)
+    if counts is None:
+        raise HTTPException(404, "Not found.")
+    _audit(user, "person_erased", bid, counts)  # the audit line keeps ids and counts only, never her name
+    return {"ok": True, "erased": counts}
+
+
+@app.get("/api/audit")
+def audit_log(limit: int = 200, actor: Optional[str] = None, action: Optional[str] = None,
+              user: dict = Depends(supervisor_only)) -> list[dict]:
+    return store.list_audit(limit, actor, action)
+
+
+@app.get("/api/supervisor/villages")
+def supervisor_villages(user: dict = Depends(supervisor_only)) -> list[dict]:
+    return overview.villages()
+
+
+@app.get("/api/supervisor/digest")
+def supervisor_digest(lang: str = "en", days: int = 7, user: dict = Depends(supervisor_only)) -> dict:
+    return overview.digest(_lang(lang), max(1, min(days, 31)))
+
+
+@app.get("/api/admin/backup")
+def backup(user: dict = Depends(supervisor_only)) -> Response:
+    """A consistent copy of the whole register database. Holds every record: supervisor only, and every download is logged."""
+    fd, tmp = tempfile.mkstemp(suffix=".db")
+    os.close(fd)
+    try:
+        with store._lock:
+            dest = sqlite3.connect(tmp)
+            try:
+                store.db().backup(dest)
+            finally:
+                dest.close()
+        data = Path(tmp).read_bytes()
+    finally:
+        os.unlink(tmp)
+    _audit(user, "backup_downloaded", "", {"bytes": len(data)})
+    return Response(data, media_type="application/octet-stream",
+                    headers={"Content-Disposition": 'attachment; filename="bolti-backup.db"'})
+
+
 @app.post("/api/demo/reset")
 def demo_reset(user: dict = Depends(current_user)) -> dict:
     if not DEMO:
@@ -519,6 +799,8 @@ def demo_reset(user: dict = Depends(current_user)) -> dict:
     secret = store.meta("secret")
     seed.seed(force=True)
     store.set_meta("secret", secret)
+    security.reset_all()
+    _audit(user, "demo_reset")
     return {"ok": True}
 
 

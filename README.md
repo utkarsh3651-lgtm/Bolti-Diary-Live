@@ -81,7 +81,14 @@ Also in the prototype:
 
 - **Danger signs follow fixed rules, never the AI.** Thresholds include BP at or above 140/90, severe headache, blurred vision, bleeding, fits, Hb below 7 g/dL and MUAC below 11.5 cm. The same file, `shared/danger_rules.json`, runs on the phone and on the server, and the server re-checks every visit.
 - **Works offline.** The app shell is cached and visits and changes queue on the phone. Each change has a client ID, so a retry never duplicates it. An edit carries the value the phone last saw: a stale edit is refused, nothing is applied, and the worker chooses *keep mine*, *use theirs*, *save as new*, *retry* or *discard*.
-- **Three languages.** The whole interface is available in English, हिंदी and मराठी.
+- **Five languages.** English, हिंदी and मराठी are complete. বাংলা and తెలుగు are **beta**: alerts, danger-sign words and the main screens are translated, the rest shows English, and a native speaker should review the wording before field use.
+- **Children and newborns.** A UIP vaccination card per child (22 doses, due and overdue dates, mark given or undo), birth weight rules, weight-loss and slow-growth flags, and newborn danger signs (jaundice, cold baby, cord infection, chest in-drawing).
+- **Delivery and after.** Record a delivery (live birth, stillbirth, miscarriage): the baby gets her own record, and the mother gets home visits on days 3, 7, 14, 21, 28 and 42. Danger signs found at delivery raise a referral like any other visit.
+- **Photo import.** Photograph a page of a paper register: Gemini reads the rows into drafts. Nothing saves until the worker checks each row and taps Save. The photo is not stored.
+- **Alerts that leave the app.** A referral can be sent to the supervisor, and to the family if consent is recorded, by WhatsApp or SMS through Twilio. Every attempt is logged. Off by default.
+- **Supervisor overview.** Villages ranked by what needs attention, a weekly digest written from the records (copy or send by WhatsApp), and an audit log.
+- **Privacy.** Hashed PINs with lockout, expiring sign-in tokens, a forced PIN change outside demo mode, per-person consent for family messages, a JSON export of one person's records, and permanent erase on request. The audit log keeps ids and counts, never the name of an erased person.
+- **Weak-network dictation.** With no network, the phone's own speech recogniser is used if it has an offline pack for the language. If not, the worker types the note, and the on-phone extractor and rules still run.
 - **Voice-only mode.** The Speak screen shows just the mic, and "Type instead" brings back a text box.
 - **Phone-call mode.** For basic phones: call, enter a PIN, speak the visit and press 1 to save. It runs in an in-app simulator (`/api/ivr/sim`); `/api/ivr/twilio` is a provider webhook, but no phone number is connected yet.
 
@@ -163,6 +170,16 @@ Open **http://localhost:8080** and sign in as Asha Devi with PIN `1111`. Use Chr
 | `BOLTI_LIVE_TOOL_TIMEOUT` | `8` | Seconds allowed for each Live tool call |
 | `BOLTI_TZ` | `Asia/Kolkata` | Time zone for "today" |
 | `ALERT_WHATSAPP_NUMBER` | empty | Send every WhatsApp alert to one number, for demos |
+| `BOLTI_NOTIFY_PROVIDER` | `off` | `off`, `log` (write messages to the log only) or `twilio` |
+| `BOLTI_NOTIFY_CHANNELS` | `whatsapp` | Channels to use, comma separated (`whatsapp`, `sms`) |
+| `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN` | empty | Twilio credentials for alert delivery |
+| `TWILIO_WHATSAPP_FROM`, `TWILIO_SMS_FROM` | empty | Sender numbers, for example `whatsapp:+14155238886` |
+| `BOLTI_PUBLIC_URL` | empty | Link added to supervisor messages |
+| `BOLTI_GCS_BUCKET` | empty | Cloud Storage bucket for database snapshots. Empty turns snapshots off. |
+| `BOLTI_GCS_OBJECT` | `bolti/bolti.db` | Object name for the snapshot |
+| `BOLTI_SNAPSHOT_MINUTES` | `5` | How often the snapshot is written |
+| `BOLTI_TOKEN_HOURS` | `12` | Sign-in lifetime |
+| `BOLTI_MAX_PIN_FAILS`, `BOLTI_LOCK_MINUTES` | `5`, `5` | Wrong-PIN lockout |
 | `BOLTI_PHONE_NUMBER`, `TWILIO_AUTH_TOKEN` | empty | Optional phone-call mode settings |
 
 ## Deploy to Cloud Run
@@ -180,13 +197,15 @@ gcloud run deploy bolti-diary --source . --region asia-south1 --project YOUR_PRO
   --set-env-vars GOOGLE_CLOUD_PROJECT=YOUR_PROJECT,GOOGLE_CLOUD_LOCATION=global,GEMINI_MODEL=gemini-4-hydrogen,GEMINI_LIVE_MODEL=gemini-3.8-live,GEMINI_LIVE_LOCATION=us-central1
 ```
 
-The container listens on `$PORT`. SQLite on Cloud Run is per instance and is lost when the instance restarts, so this suits a demo. For a pilot, move the store to Firestore (see the roadmap).
+The container listens on `$PORT`. SQLite on Cloud Run lives on the instance and is lost when it restarts. To keep the register, set `BOLTI_GCS_BUCKET` (give the service account `roles/storage.objectAdmin` on that bucket) and deploy with `--max-instances 1`: the database is restored from the latest snapshot at start and written back every few minutes, so a crash can lose up to that many minutes. Several instances sharing one register need a real database (see the roadmap). Before real use, set `BOLTI_DEMO=false`: demo PINs stop being shown and every worker must choose their own PIN at first sign-in.
 
 ## Tests
 
 ```bash
 .venv/bin/python -m pytest tests -q      # API, roles, registers, alerts, offline sync, Live route and tools
 node tests/local_extract.test.mjs        # on-phone extraction and rules in en/hi/mr
+node tests/extras.test.mjs               # vaccination card, delivery, privacy and language text
+python scripts/eval_extract.py -v        # accuracy on eval/visits.jsonl (add --backend gemini to score Gemini)
 bash scripts/e2e_test.sh                 # sign-in, seed data, save-once and danger-rule checks on a fresh server
 ```
 
@@ -196,11 +215,14 @@ bash scripts/e2e_test.sh                 # sign-in, seed data, save-once and dan
 backend/app/   main.py (API) · live.py (Gemini Live relay and tools) · agent.py (ADK agents)
                store.py (registers) · rules.py (danger signs) · fallback.py (no-Gemini answers)
                reports.py (HMIS) · ivr.py (phone-call flow) · seed.py (demo data)
-shared/        danger_rules.json (one rule set for server and phone)
+               childcare.py (vaccines, growth) · security.py (PINs, tokens) · notify.py (WhatsApp/SMS)
+               overview.py (villages, digest) · snapshot.py (Cloud Storage backup)
+shared/        danger_rules.json (one rule set for server and phone) · vaccine_schedule.json
 web/           index.html · css/app.css · sw.js · manifest.webmanifest
-               js/{app,live,voice,api,i18n,rules,extract-local}.js
+               js/{app,extras,live,voice,api,i18n,rules,extract-local}.js
 tests/         API, Live, offline changes and register-edit tests · local_extract.test.mjs
-scripts/       e2e_test.sh
+scripts/       e2e_test.sh · eval_extract.py · eval_local.mjs
+eval/          visits.jsonl (labelled spoken notes)
 docs/          hero.jpg · screenshots/
 ```
 
@@ -211,9 +233,11 @@ This is a prototype. It records information and applies fixed danger-sign rules 
 ## Roadmap
 
 - Pilot with one PHC and its ASHA workers, measuring documentation time and time to referral.
-- Firestore storage so several server instances can share one register database.
+- A shared database (Firestore or Postgres) so several server instances can serve one register. Today: one instance plus Cloud Storage snapshots.
 - A supervisor screen for removals and restores (the server already supports restore).
+- A native-speaker review of the Bengali and Telugu wording, then more regional languages (Odia, Bhojpuri) once Gemini Live supports them.
+- A held-out evaluation set recorded by real ASHA workers. The current set was written by the team and is small.
+- The district immunisation officer should confirm `shared/vaccine_schedule.json` against the state schedule.
 - A phone line for workers without smartphones, through the built call-flow module.
 - ADK Agent Runtime with memory across visits.
-- WhatsApp alerts to the PHC, moving from demo to production.
-- More regional languages, each tested for dialects.
+- Test WhatsApp and SMS delivery against a real Twilio account and move it from demo to production.

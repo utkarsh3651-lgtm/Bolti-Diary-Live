@@ -12,9 +12,10 @@ from __future__ import annotations
 import re
 import time
 import uuid
+import asyncio
 from typing import Any
 
-from . import agent, rules, store
+from . import agent, notify, rules, store
 
 SESSIONS: dict[str, dict] = {}
 TTL = 30 * 60
@@ -150,7 +151,7 @@ async def step(sid: str, digits: str | None = None, speech: str | None = None, c
             return re.sub(r"\D", "", p or "")[-10:]
         # A real line checks the caller's number too; demo numbers are shared, so only the PIN is checked there.
         workers = [u for u in store.list_users("worker") if not caller or norm(u.get("phone")) == norm(caller)]
-        worker = next((u for u in workers if (store.get_user(u["id"]) or {}).get("pin") == digits[:4]), None)
+        worker = next((u for u in workers if store.check_pin(u["id"], digits[:4])), None)
         if not worker:
             s["tries"] += 1
             if s["tries"] >= 3:
@@ -180,6 +181,8 @@ async def step(sid: str, digits: str | None = None, speech: str | None = None, c
             visit = store.save_visit(s["worker_id"], {
                 "client_id": "call_" + uuid.uuid4().hex[:12], "transcript": d["transcript"], "language": LOCALE[s["lang"]],
                 "fields": d["fields"], "beneficiary_id": d.get("beneficiary_id"), "source": "phone-call"})
+            if visit.get("alert_id"):
+                await asyncio.to_thread(notify.notify_alert, visit["alert_id"])
             s.update(stage="next", draft=None, tries=0)
             say = [t("saved", s["lang"], n=len(visit.get("registers") or []))]
             if (visit.get("risk") or {}).get("level") == "refer":

@@ -559,3 +559,37 @@ details summary { cursor: pointer; font-size: 14px; color: var(--ink-2); font-we
 .refused-item { background: var(--page); border-radius: 14px; padding: 12px 14px; box-shadow: var(--shadow); border-left: 4px solid var(--refer); display: grid; gap: 6px; margin-bottom: 10px; }
 .refused-item .note { font-size: 14px; }
 .refused-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 2px; }
+
+
+/* ---- v2: vaccination card, delivery form, privacy, photo import, supervisor overview ---- */
+.vac-card, .privacy-card { display: grid; gap: 8px; }
+.vac-card .block-title small { margin-left: auto; font-weight: 600; color: var(--ink-3, #5b6478); font-size: 13px; }
+.vac-h { font-size: 14px; font-weight: 700; margin-top: 4px; }
+.vac-h.overdue { color: var(--refer); } .vac-h.due { color: var(--watch); }
+.vac-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.vac { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 10px; background: var(--page); box-shadow: var(--shadow); }
+.vac.overdue { border-left: 4px solid var(--refer); } .vac.due { border-left: 4px solid var(--marigold); } .vac.given { border-left: 4px solid var(--ok); }
+.vac-name { font-weight: 700; } .vac-when { margin-left: auto; font-size: 13px; color: var(--ink-3, #5b6478); }
+.vac .btn.small { margin-left: 6px; }
+.link-btn { background: none; border: 0; color: #2a4ea3; font-weight: 600; text-decoration: underline; padding: 6px; cursor: pointer; }
+.vac-card details > summary, .audit summary { cursor: pointer; font-weight: 600; padding: 6px 0; }
+.privacy-card { background: var(--page); border-radius: var(--radius); box-shadow: var(--shadow); padding: 12px 14px; }
+.form-grid { display: grid; gap: 12px; }
+.form-grid fieldset { border: 0; padding: 0; margin: 0; display: grid; gap: 6px; }
+.form-grid legend { font-weight: 700; padding: 0 0 4px; }
+.field { display: grid; gap: 4px; } .field > span { font-weight: 600; font-size: 14px; }
+.chip-opt { position: relative; }
+.chip-opt input { position: absolute; opacity: 0; pointer-events: none; }
+.chip-opt span { display: inline-block; padding: 8px 12px; border-radius: 99px; background: #eceff5; font-weight: 600; font-size: 14px; cursor: pointer; }
+.chip-opt input:checked + span { background: var(--refer-bg); color: var(--refer); box-shadow: inset 0 0 0 1.5px var(--refer); }
+.file-btn { cursor: pointer; justify-content: center; }
+.imp-row { background: var(--page); border-radius: var(--radius); box-shadow: var(--shadow); padding: 12px 14px; display: grid; gap: 6px; margin-top: 10px; border-left: 5px solid var(--ok); }
+.imp-row.refer { border-left-color: var(--refer); } .imp-row.watch { border-left-color: var(--marigold); }
+.imp-row header { display: flex; justify-content: space-between; gap: 8px; align-items: center; }
+.imp-actions { display: flex; gap: 8px; }
+.risk-line.refer { color: var(--refer); font-weight: 700; } .risk-line.watch { color: var(--watch); font-weight: 600; }
+.pill.ok { background: var(--ok-bg); color: var(--ok); }
+.digest-text { line-height: 1.5; }
+.vil { display: grid; gap: 2px; }
+.audit-list { list-style: none; margin: 6px 0 0; padding: 0; display: grid; gap: 4px; font-size: 13px; }
+.audit-list time { color: var(--ink-3, #5b6478); margin-right: 6px; }

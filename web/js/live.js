@@ -7,7 +7,7 @@ import { api, saveVisit, sendChange } from './api.js';
 import { getLang, t } from './i18n.js';
 
 const RISK_KEYS = { refer: 'draft_risk_refer', watch: 'draft_risk_watch', none: 'draft_risk_none' };
-const LANG_TAG = { en: 'en-IN', hi: 'hi-IN', mr: 'mr-IN' };
+const LANG_TAG = { en: 'en-IN', hi: 'hi-IN', mr: 'mr-IN', bn: 'bn-IN', te: 'te-IN' };
 const TITLES = { visit: 'draft_title', new_person: 'draft_person', change: 'draft_change', removal: 'draft_remove' };
 const REASONS = [['mistake', 'reason_mistake'], ['duplicate', 'reason_duplicate'], ['wrong_woman', 'reason_wrong']];
 const pick = (obj) => (obj && (obj[getLang()] || obj.en)) || '';

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
-from . import store
+from . import childcare, security, store
 
 # Demo contact number: every demo family and the supervisor point here so WhatsApp alerts
 # can be tried end to end. Override with ALERT_WHATSAPP_NUMBER.
@@ -15,6 +15,9 @@ USERS = [
     ("w_kavita", "Kavita Pawar", "worker", "Shirur", "2222", "mr-IN", DEMO_PHONE, "s_meera"),
     ("s_meera", "Dr. Meera Iyer", "supervisor", "PHC Rampur", "9999", "en-IN", DEMO_PHONE, None),
 ]
+
+# Demo PINs, shown on the sign-in screen only while BOLTI_DEMO is on. The database keeps only hashes.
+DEMO_PINS = {u[0]: u[4] for u in USERS}
 
 BENEFICIARIES = [
     # id, worker, name, latin, kind, months, child_age, husband, phone
@@ -80,10 +83,26 @@ VISITS = [
     ("b_gita", 9, "Gita two months, BP 108 by 68, weight 50.", "en-IN",
      {"patient_name": "Gita", "pregnancy_months": 2, "systolic": 108, "diastolic": 68, "weight_kg": 50, "hemoglobin": 11.8,
       "symptoms": [], "medicines": []}),
+    # Diya: a drop in weight shows the growth check. Two weighings a month apart.
+    ("b_diya", 40, "Diya three months old, weight 5.6 kg.", "en-IN",
+     {"patient_name": "Diya", "beneficiary_type": "child", "child_age_months": 3, "weight_kg": 5.6, "symptoms": [], "medicines": []}),
+    ("b_diya", 6, "Diya four months old, weight 5.2 kg.", "en-IN",
+     {"patient_name": "Diya", "beneficiary_type": "child", "child_age_months": 4, "weight_kg": 5.2, "symptoms": [], "medicines": []}),
     ("b_meena", 2, "Meena nine months, BP 150 by 98, severe headache since morning.", "en-IN",
      {"patient_name": "Meena", "pregnancy_months": 9, "systolic": 150, "diastolic": 98, "weight_kg": 63, "hemoglobin": 10.2,
       "symptoms": ["severe_headache"], "medicines": []}),
 ]
+
+
+# Children added to show vaccines, postnatal visits and growth. All fictional.
+# (id, worker, name, latin, kind, dob_days_ago, mother_id, delivered_days_ago)
+EXTRA_PEOPLE = [
+    ("b_kiran", "w_asha", "Kiran Bai", "Kiran Bai", "postnatal", None, None, 9),
+    ("b_baby_kiran", "w_asha", "Baby of Kiran Bai", "Baby of Kiran Bai", "newborn", 9, "b_kiran", 9),
+    ("b_diya", "w_asha", "Diya (daughter of Rani)", "Diya", "child", 115, None, None),
+]
+EXTRA_ADDRESSES = {"b_kiran": "House 11, Maurya tola, Rampur", "b_baby_kiran": "House 11, Maurya tola, Rampur",
+                   "b_diya": "House 21, Lohar gali, Rampur"}
 
 
 def seed(force: bool = False) -> None:
@@ -94,18 +113,37 @@ def seed(force: bool = False) -> None:
         store.reset()
         conn = store.db()
     for u in USERS:
-        conn.execute("INSERT INTO users(id,name,role,village,pin,language,phone,supervisor_id) VALUES (?,?,?,?,?,?,?,?)", u)
+        conn.execute("INSERT INTO users(id,name,role,village,pin,language,phone,supervisor_id) VALUES (?,?,?,?,?,?,?,?)",
+                     (*u[:4], security.hash_pin(u[4]), *u[5:]))
     now = datetime.now(timezone.utc)
     for bid, wid, name, latin, kind, months, age, husband, phone in BENEFICIARIES:
         conn.execute("INSERT INTO beneficiaries (id,worker_id,name,name_latin,kind,village,phone,husband,pregnancy_months,"
-                     "months_recorded_on,child_age_months,last_visit_at,created_at,address) "
-                     "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (
+                     "months_recorded_on,child_age_months,last_visit_at,created_at,address,consent_at) "
+                     "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (
             bid, wid, name, latin, kind, "Rampur" if wid == "w_asha" else "Shirur", phone, husband, months,
             (now - timedelta(days=40)).date().isoformat() if months else None, age, None,
-            store.iso(now - timedelta(days=60)), ADDRESSES.get(bid)))
+            store.iso(now - timedelta(days=60)), ADDRESSES.get(bid), store.iso(now - timedelta(days=60))))
+    conn.execute("UPDATE beneficiaries SET dob=? WHERE id='b_ravi'", ((now - timedelta(days=274)).date().isoformat(),))
+    for bid, wid, name, latin, kind, dob_ago, mother, deliv_ago in EXTRA_PEOPLE:
+        dob = (now - timedelta(days=dob_ago)).date().isoformat() if dob_ago else None
+        delivered = (now - timedelta(days=deliv_ago)).date().isoformat() if deliv_ago else None
+        conn.execute("INSERT INTO beneficiaries (id,worker_id,name,name_latin,kind,village,phone,husband,pregnancy_months,"
+                     "months_recorded_on,child_age_months,last_visit_at,created_at,address,dob,consent_at,mother_id,delivered_on,delivery) "
+                     "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (
+            bid, wid, name, latin, kind, "Rampur", DEMO_PHONE, None, None, None, round(dob_ago / 30.44, 1) if dob_ago else None, None,
+            store.iso(now - timedelta(days=(deliv_ago or dob_ago or 30) + 5)), EXTRA_ADDRESSES[bid], dob, store.iso(now - timedelta(days=60)),
+            mother, delivered, '{"place": "institution", "outcome": "live_birth"}' if delivered else None))
+    conn.commit()
+    for bid, upto in {"b_baby_kiran": 0, "b_diya": 70, "b_ravi": 98}.items():  # doses already given, by age in days
+        dob = conn.execute("SELECT dob FROM beneficiaries WHERE id=?", (bid,)).fetchone()["dob"]
+        for d in childcare.DOSES:
+            if d["due_days"] <= upto:
+                conn.execute("INSERT OR IGNORE INTO vaccinations (id,beneficiary_id,worker_id,code,given_on,visit_id,created_at) VALUES (?,?,?,?,?,?,?)",
+                             (f"vx_seed_{bid}_{d['code']}", bid, "w_asha", d["code"],
+                              (datetime.fromisoformat(dob) + timedelta(days=d["due_days"])).date().isoformat(), None, store.iso(now)))
     conn.commit()
     for i, (bid, days, transcript, lang, fields) in enumerate(VISITS):
-        wid = next(b[1] for b in BENEFICIARIES if b[0] == bid)
+        wid = next(b[1] for b in [*BENEFICIARIES, *EXTRA_PEOPLE] if b[0] == bid)
         store.save_visit(wid, {"client_id": f"seed-{i}", "beneficiary_id": bid, "transcript": transcript,
                                "language": lang, "fields": fields, "source": "seed"},
                          when=now - timedelta(days=days, hours=2))

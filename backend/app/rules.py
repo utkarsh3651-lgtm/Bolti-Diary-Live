@@ -9,19 +9,25 @@ import json
 from pathlib import Path
 from typing import Any
 
+from . import childcare
+
 RULES_PATH = Path(__file__).resolve().parents[2] / "shared" / "danger_rules.json"
 RULES: dict[str, Any] = json.loads(RULES_PATH.read_text(encoding="utf-8"))
 T = RULES["thresholds"]
-LANGS = ("en", "hi", "mr")
+LANGS = ("en", "hi", "mr", "bn", "te")
 
 BP_TEXT = {
     "en": "Blood pressure {s}/{d}",
     "hi": "बीपी {s}/{d}",
     "mr": "रक्तदाब {s}/{d}",
+    "bn": "রক্তচাপ {s}/{d}",
+    "te": "రక్తపోటు {s}/{d}",
 }
-BP_CRIT = {"en": " (very high)", "hi": " (बहुत ज़्यादा)", "mr": " (खूप जास्त)"}
-HB_TEXT = {"en": "Haemoglobin {v} g/dL", "hi": "हीमोग्लोबिन {v}", "mr": "हिमोग्लोबिन {v}"}
-MUAC_TEXT = {"en": "MUAC {v} cm", "hi": "MUAC {v} सेमी", "mr": "MUAC {v} सेमी"}
+BP_CRIT = {"en": " (very high)", "hi": " (बहुत ज़्यादा)", "mr": " (खूप जास्त)", "bn": " (অনেক বেশি)", "te": " (చాలా ఎక్కువ)"}
+HB_TEXT = {"en": "Haemoglobin {v} g/dL", "hi": "हीमोग्लोबिन {v}", "mr": "हिमोग्लोबिन {v}", "bn": "হিমোগ্লোবিন {v}", "te": "హిమోగ్లోబిన్ {v}"}
+MUAC_TEXT = {"en": "MUAC {v} cm", "hi": "MUAC {v} सेमी", "mr": "MUAC {v} सेमी", "bn": "MUAC {v} সেমি", "te": "MUAC {v} సెం.మీ"}
+BW_TEXT = {"en": "Birth weight {v} kg", "hi": "जन्म के समय वज़न {v} किलो", "mr": "जन्मावेळी वजन {v} किलो",
+           "bn": "জন্মের ওজন {v} কেজি", "te": "పుట్టినప్పటి బరువు {v} కిలోలు"}
 
 
 def _num(value: Any) -> float | None:
@@ -66,6 +72,13 @@ def evaluate(fields: dict[str, Any]) -> dict[str, Any]:
         elif muac < T["muac_watch_below_cm"]:
             reasons.append({"code": "mam", "level": "watch", "text": {l: MUAC_TEXT[l].format(v=muac) for l in LANGS}})
 
+    bw = _num(fields.get("birth_weight_kg"))
+    if bw is not None and bw > 0:
+        if bw < T["birth_weight_refer_below_kg"]:
+            reasons.append({"code": "very_low_birth_weight", "level": "refer", "text": {l: BW_TEXT[l].format(v=bw) for l in LANGS}})
+        elif bw < T["birth_weight_watch_below_kg"]:
+            reasons.append({"code": "low_birth_weight", "level": "watch", "text": {l: BW_TEXT[l].format(v=bw) for l in LANGS}})
+
     for code in symptoms:
         if code in RULES["refer_today_symptoms"]:
             reasons.append({"code": code, "level": "refer", "text": _label(code)})
@@ -85,6 +98,8 @@ TREND_TEXT = {
     "en": "BP rising at {n} visits in a row: {seq}",
     "hi": "बीपी लगातार {n} भेंट से बढ़ रहा है: {seq}",
     "mr": "बीपी सलग {n} भेटींपासून वाढत आहे: {seq}",
+    "bn": "রক্তচাপ টানা {n}টি ভিজিটে বাড়ছে: {seq}",
+    "te": "రక్తపోటు వరుసగా {n} సందర్శనలలో పెరుగుతోంది: {seq}",
 }
 
 
@@ -103,11 +118,18 @@ def bp_trend(history: list[dict], fields: dict | None = None) -> dict | None:
     return {"code": "bp_rising", "level": "watch", "text": {l: TREND_TEXT[l].format(n=3, seq=seq) for l in LANGS}}
 
 
-def evaluate_with_history(fields: dict, history: list[dict]) -> dict:
+def evaluate_with_history(fields: dict, history: list[dict], kind: str | None = None,
+                          age_months: float | None = None) -> dict:
+    """Single-visit rules plus what only earlier visits show: rising BP, and for a child, weight loss or no gain."""
     risk = evaluate(fields)
+    extra = []
     trend = bp_trend(history, fields)
     if trend:
-        risk["reasons"].append(trend)
+        extra.append(trend)
+    if kind in ("child", "newborn"):
+        extra += childcare.growth_flags(history, fields, age_months)
+    if extra:
+        risk["reasons"] += extra
         if risk["level"] == "none":
             risk["level"] = "watch"
     return risk

@@ -15,7 +15,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from . import rules
+from . import childcare, rules, security
 
 DB_PATH = Path(os.environ.get("BOLTI_DB", Path(__file__).resolve().parents[1] / "data" / "bolti.db"))
 _lock = threading.RLock()
@@ -59,6 +59,15 @@ CREATE TABLE IF NOT EXISTS alerts (
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS changes (
   id TEXT PRIMARY KEY, worker_id TEXT, kind TEXT, target TEXT, detail TEXT, by TEXT, at TEXT);
+CREATE TABLE IF NOT EXISTS audit (
+  id TEXT PRIMARY KEY, at TEXT, actor TEXT, role TEXT, action TEXT, target TEXT, detail TEXT, ip TEXT);
+CREATE TABLE IF NOT EXISTS notifications (
+  id TEXT PRIMARY KEY, alert_id TEXT, recipient TEXT, to_number TEXT, channel TEXT, provider TEXT,
+  status TEXT, error TEXT, at TEXT);
+CREATE TABLE IF NOT EXISTS vaccinations (
+  id TEXT PRIMARY KEY, beneficiary_id TEXT, worker_id TEXT, code TEXT, given_on TEXT, visit_id TEXT,
+  created_at TEXT, UNIQUE(beneficiary_id, code));
+CREATE INDEX IF NOT EXISTS idx_audit_at ON audit(at);
 CREATE INDEX IF NOT EXISTS idx_visits_worker ON visits(worker_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_reg ON register_entries(register, worker_id, created_at);
 """
@@ -101,6 +110,14 @@ def db() -> sqlite3.Connection:
         if "client_id" not in {r["name"] for r in _db.execute("PRAGMA table_info(changes)")}:
             _db.execute("ALTER TABLE changes ADD COLUMN client_id TEXT")
         _db.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_changes_client ON changes(client_id)")
+        have_b = {r["name"] for r in _db.execute("PRAGMA table_info(beneficiaries)")}
+        for col in ("dob", "consent_at", "mother_id", "delivered_on", "delivery"):
+            if col not in have_b:
+                _db.execute(f"ALTER TABLE beneficiaries ADD COLUMN {col} TEXT")
+        # PINs made before hashing existed are hashed in place on first start.
+        for r in _db.execute("SELECT id, pin FROM users").fetchall():
+            if r["pin"] and not security.is_hashed(r["pin"]):
+                _db.execute("UPDATE users SET pin=? WHERE id=?", (security.hash_pin(r["pin"]), r["id"]))
         _db.commit()
     return _db
 
@@ -138,10 +155,103 @@ def list_users(role: str | None = None) -> list[dict]:
     return [dict(r) for r in rows]
 
 
+def check_pin(user_id: str, pin: str) -> bool:
+    u = get_user(user_id)
+    return bool(u) and security.verify_pin(u.get("pin"), pin)
+
+
+def set_pin(user_id: str, pin: str) -> None:
+    with _lock:
+        db().execute("UPDATE users SET pin=? WHERE id=?", (security.hash_pin(pin), user_id))
+        db().commit()
+
+
 def touch_user(user_id: str) -> None:
     with _lock:
         db().execute("UPDATE users SET last_seen=? WHERE id=?", (iso(), user_id))
         db().commit()
+
+
+# ---------------------------------------------------------------- audit trail and privacy
+
+def audit(actor: str | None, role: str | None, action: str, target: str = "", detail: dict | None = None,
+          ip: str = "") -> None:
+    """Append-only record of who did what. Never stores names, vitals or PINs, only ids and counts."""
+    with _lock:
+        db().execute("INSERT INTO audit (id,at,actor,role,action,target,detail,ip) VALUES (?,?,?,?,?,?,?,?)", (
+            "u_" + uuid.uuid4().hex[:12], iso(), actor, role, action, target,
+            json.dumps(detail or {}, ensure_ascii=False), ip))
+        db().commit()
+
+
+def list_audit(limit: int = 200, actor: str | None = None, action: str | None = None) -> list[dict]:
+    q, args = "SELECT * FROM audit WHERE 1=1", []
+    if actor:
+        q += " AND actor=?"; args.append(actor)
+    if action:
+        q += " AND action=?"; args.append(action)
+    q += " ORDER BY at DESC, rowid DESC LIMIT ?"; args.append(min(limit, 1000))
+    out = []
+    for r in db().execute(q, args).fetchall():
+        d = dict(r)
+        d["detail"] = json.loads(d["detail"] or "{}")
+        out.append(d)
+    return out
+
+
+def set_consent(worker_id: str, bid: str, given: bool, by: str) -> dict | None:
+    with _lock:
+        conn = db()
+        b = conn.execute("SELECT id FROM beneficiaries WHERE id=? AND worker_id=?", (bid, worker_id)).fetchone()
+        if not b:
+            return None
+        conn.execute("UPDATE beneficiaries SET consent_at=? WHERE id=?", (iso() if given else None, bid))
+        _log_change(conn, worker_id, "consent", bid, {"given": given}, by)
+        conn.commit()
+    return get_beneficiary(bid)
+
+
+def export_beneficiary(worker_id: str, bid: str) -> dict | None:
+    """Everything held about one person, for the family or a records request."""
+    b = get_beneficiary(bid)
+    if not b or b["worker_id"] != worker_id:
+        return None
+    conn = db()
+    entries = [_row(r) for r in conn.execute(
+        "SELECT register, data, created_at FROM register_entries WHERE beneficiary_id=? ORDER BY created_at", (bid,)).fetchall()]
+    vaccines = [dict(r) for r in conn.execute(
+        "SELECT code, given_on FROM vaccinations WHERE beneficiary_id=? ORDER BY given_on", (bid,)).fetchall()]
+    return {"exported_at": iso(), "person": {k: v for k, v in b.items() if k not in ("visits", "alerts")},
+            "visits": b["visits"], "alerts": b["alerts"], "register_entries": entries, "vaccinations": vaccines}
+
+
+def erase_beneficiary(worker_id: str, bid: str) -> dict | None:
+    """Permanently delete one person and everything linked to them. Returns counts, or None if not this worker's."""
+    with _lock:
+        conn = db()
+        b = conn.execute("SELECT id FROM beneficiaries WHERE id=? AND worker_id=?", (bid, worker_id)).fetchone()
+        if not b:
+            return None
+        vids = [r["id"] for r in conn.execute("SELECT id FROM visits WHERE beneficiary_id=?", (bid,)).fetchall()]
+        aids = [r["id"] for r in conn.execute("SELECT id FROM alerts WHERE beneficiary_id=?", (bid,)).fetchall()]
+        counts = {"visits": len(vids), "alerts": len(aids)}
+
+        def marks(n: int) -> str:
+            return ",".join("?" * n)
+
+        if aids:
+            conn.execute(f"DELETE FROM notifications WHERE alert_id IN ({marks(len(aids))})", aids)
+        if vids:
+            conn.execute(f"DELETE FROM changes WHERE target IN ({marks(len(vids))})", vids)
+        conn.execute("DELETE FROM changes WHERE target=?", (bid,))
+        conn.execute("DELETE FROM register_entries WHERE beneficiary_id=?", (bid,))
+        conn.execute("DELETE FROM alerts WHERE beneficiary_id=?", (bid,))
+        conn.execute("DELETE FROM visits WHERE beneficiary_id=?", (bid,))
+        conn.execute("DELETE FROM vaccinations WHERE beneficiary_id=?", (bid,))
+        conn.execute("UPDATE beneficiaries SET mother_id=NULL WHERE mother_id=?", (bid,))
+        conn.execute("DELETE FROM beneficiaries WHERE id=?", (bid,))
+        conn.commit()
+    return counts
 
 
 # ---------------------------------------------------------------- beneficiaries
@@ -157,12 +267,20 @@ def current_months(b: dict) -> float | None:
     return round(min(10.0, b["pregnancy_months"] + days / 30.4), 1)
 
 
+def child_age_months(b: dict) -> float | None:
+    """A child's age in months from the date of birth, else the age last said (older records)."""
+    dob = childcare.parse_day(b.get("dob"))
+    return childcare.age_months(dob) if dob else b.get("child_age_months")
+
+
 def list_beneficiaries(worker_id: str | None = None) -> list[dict]:
     q = "SELECT * FROM beneficiaries" + (" WHERE worker_id=?" if worker_id else "") + " ORDER BY name"
     out = []
     for r in db().execute(q, (worker_id,) if worker_id else ()).fetchall():
         b = dict(r)
         b["current_months"] = current_months(b)
+        if b["kind"] in ("child", "newborn"):
+            b["age_months"] = child_age_months(b)
         out.append(b)
     return out
 
@@ -188,6 +306,15 @@ def get_beneficiary(bid: str) -> dict | None:
     if not b:
         return None
     b["current_months"] = current_months(b)
+    if isinstance(b.get("delivery"), str):
+        try:
+            b["delivery"] = json.loads(b["delivery"])
+        except ValueError:
+            b["delivery"] = None
+    if b["kind"] in ("child", "newborn"):
+        b["age_months"] = child_age_months(b)
+        card = vaccine_card(b)
+        b["vaccines"] = {"card": card, "summary": childcare.vaccine_summary(card)}
     b["visits"] = [_row(r) for r in db().execute(
         "SELECT * FROM visits WHERE beneficiary_id=? ORDER BY created_at DESC", (bid,)).fetchall()]
     b["alerts"] = [_row(r) for r in db().execute(
@@ -221,6 +348,11 @@ def _summary(fields: dict, lang: str = "en") -> str:
         parts.append(f"{fields['pregnancy_months']} months pregnant")
     if fields.get("systolic") and fields.get("diastolic"):
         parts.append(f"BP {fields['systolic']}/{fields['diastolic']}")
+    if fields.get("birth_weight_kg"):
+        parts.append(f"birth weight {fields['birth_weight_kg']} kg")
+    for code in fields.get("vaccines_given") or []:
+        if code in childcare.CODES:
+            parts.append("vaccine " + next(d["name"]["en"] for d in childcare.DOSES if d["code"] == code))
     labels = rules.RULES["symptom_codes"]
     for code in fields.get("symptoms") or []:
         parts.append(labels.get(code, labels["other"])["en"])
@@ -246,10 +378,17 @@ def save_visit(worker_id: str, payload: dict, when: datetime | None = None) -> d
                                   (payload["beneficiary_id"], worker_id)).fetchone())
         b = b or find_beneficiary(worker_id, fields.get("patient_name"), fields.get("patient_name_latin"))
         b = b or _create_beneficiary(worker_id, fields, when)
-        # server is authoritative; never trust the client's risk. History adds the BP trend check.
-        risk = rules.evaluate_with_history(fields, bp_history(b["id"], before=iso(when)))
+        # server is authoritative; never trust the client's risk. History adds the BP trend and child growth checks.
+        dob = childcare.parse_day(b.get("dob"))
+        if not dob and fields.get("child_age_months") is not None:
+            dob = childcare.estimate_dob(float(fields["child_age_months"]), when.date())
+        age_now = childcare.age_months(dob, when.date()) if dob else None
+        risk = rules.evaluate_with_history({**fields, "at": iso(when)}, bp_history(b["id"], before=iso(when)),
+                                           kind=fields.get("beneficiary_type") or b["kind"], age_months=age_now)
 
         kind = fields.get("beneficiary_type") or b["kind"]
+        if kind == "child" and b["kind"] == "newborn":
+            kind = "newborn"  # a baby stays a newborn on the list; the type said in a visit is only "child"
         if fields.get("pregnancy_months"):
             kind = "pregnant"
         updates = {"last_visit_at": iso(when), "kind": kind}
@@ -257,6 +396,8 @@ def save_visit(worker_id: str, payload: dict, when: datetime | None = None) -> d
             updates |= {"pregnancy_months": fields["pregnancy_months"], "months_recorded_on": when.date().isoformat()}
         if fields.get("child_age_months"):
             updates["child_age_months"] = fields["child_age_months"]
+            if not b.get("dob"):
+                updates["dob"] = childcare.estimate_dob(float(fields["child_age_months"]), when.date()).isoformat()
         conn.execute("UPDATE beneficiaries SET " + ",".join(f"{k}=?" for k in updates) + " WHERE id=?",
                      (*updates.values(), b["id"]))
 
@@ -284,9 +425,16 @@ def save_visit(worker_id: str, payload: dict, when: datetime | None = None) -> d
                         "symptoms": fields.get("symptoms") or [], "risk": risk["level"]})
         for med in fields.get("medicines") or []:
             reg("medicine", {"name": name, "medicine": med.get("name"), "quantity": med.get("quantity")})
-        if kind == "child" or fields.get("muac_cm") or fields.get("child_age_months"):
-            reg("child_growth", {"name": name, "age_months": fields.get("child_age_months"),
-                                 "weight_kg": fields.get("weight_kg"), "muac_cm": fields.get("muac_cm"), "risk": risk["level"]})
+        vaccines = [c for c in (fields.get("vaccines_given") or []) if c in childcare.CODES]
+        if (kind in ("child", "newborn") or fields.get("muac_cm") or fields.get("child_age_months")
+                or fields.get("birth_weight_kg") or vaccines):
+            reg("child_growth", {"name": name, "age_months": fields.get("child_age_months") or (round(age_now, 1) if age_now else None),
+                                 "weight_kg": fields.get("weight_kg"), "muac_cm": fields.get("muac_cm"),
+                                 "birth_weight_kg": fields.get("birth_weight_kg"), "vaccines": vaccines, "risk": risk["level"]})
+        for code in vaccines:
+            conn.execute("INSERT OR IGNORE INTO vaccinations (id,beneficiary_id,worker_id,code,given_on,visit_id,created_at) "
+                         "VALUES (?,?,?,?,?,?,?)", ("vx_" + uuid.uuid4().hex[:10], b["id"], worker_id, code,
+                                                    when.date().isoformat(), vid, iso(when)))
         alert_id = None
         if risk["level"] == "refer":
             reg("high_risk", {"name": name, "reasons": [r["text"]["en"] for r in risk["reasons"] if r["level"] == "refer"],
@@ -304,6 +452,119 @@ def save_visit(worker_id: str, payload: dict, when: datetime | None = None) -> d
             "SELECT register FROM register_entries WHERE visit_id=?", (vid,)).fetchall()]
         visit["minutes_saved"] = minutes_saved(len(visit["registers"]), 1)
         return visit
+
+
+def given_vaccines(bid: str) -> dict[str, str]:
+    return {r["code"]: r["given_on"] for r in db().execute(
+        "SELECT code, given_on FROM vaccinations WHERE beneficiary_id=?", (bid,)).fetchall()}
+
+
+def vaccine_card(b: dict) -> list[dict]:
+    dob = childcare.parse_day(b.get("dob"))
+    if not dob and b.get("child_age_months") is not None:  # records made before dates of birth were kept
+        dob = childcare.estimate_dob(float(b["child_age_months"]), childcare.parse_day(b.get("last_visit_at") or b.get("created_at")) or date.today())
+    return childcare.vaccine_card(dob, given_vaccines(b["id"]))
+
+
+def record_vaccination(worker_id: str, bid: str, code: str, given_on: str | None, by: str) -> dict | None:
+    """Mark one dose as given. Returns None if the child is not this worker's; a repeat changes nothing."""
+    if code not in childcare.CODES:
+        raise ValueError("unknown vaccine code")
+    day = childcare.parse_day(given_on) or date.today()
+    if day > date.today():
+        raise ValueError("the date cannot be in the future")
+    with _lock:
+        conn = db()
+        b = _row(conn.execute("SELECT * FROM beneficiaries WHERE id=? AND worker_id=?", (bid, worker_id)).fetchone())
+        if not b:
+            return None
+        if b["kind"] not in ("child", "newborn"):
+            raise ValueError("vaccines are recorded for children")
+        conn.execute("INSERT OR IGNORE INTO vaccinations (id,beneficiary_id,worker_id,code,given_on,visit_id,created_at) "
+                     "VALUES (?,?,?,?,?,?,?)", ("vx_" + uuid.uuid4().hex[:10], bid, worker_id, code, day.isoformat(), None, iso()))
+        _log_change(conn, worker_id, "vaccine_given", bid, {"code": code, "given_on": day.isoformat()}, by)
+        conn.commit()
+    return get_beneficiary(bid)
+
+
+def undo_vaccination(worker_id: str, bid: str, code: str, by: str) -> dict | None:
+    with _lock:
+        conn = db()
+        if not conn.execute("SELECT 1 FROM beneficiaries WHERE id=? AND worker_id=?", (bid, worker_id)).fetchone():
+            return None
+        conn.execute("DELETE FROM vaccinations WHERE beneficiary_id=? AND code=?", (bid, code))
+        _log_change(conn, worker_id, "vaccine_undone", bid, {"code": code}, by)
+        conn.commit()
+    return get_beneficiary(bid)
+
+
+DELIVERY_OUTCOMES = ("live_birth", "stillbirth", "miscarriage")
+MOTHER_SYMPTOMS = ("bleeding", "convulsions", "high_fever", "foul_discharge", "severe_headache", "breathlessness")
+BABY_SYMPTOMS = ("not_feeding", "fast_breathing", "chest_indrawing", "lethargy", "convulsions", "high_fever",
+                 "jaundice", "hypothermia", "umbilical_infection")
+
+
+def record_delivery(worker_id: str, bid: str, data: dict, by: str) -> dict | None:
+    """Record a delivery. The mother moves to postnatal care; a live birth adds a newborn to the list.
+
+    Danger signs and birth weight go through the normal visit path, so the same rules, registers and referral alerts apply.
+    Returns {"mother", "baby"} or None if she is not this worker's pregnant woman.
+    """
+    outcome = data.get("outcome")
+    if outcome not in DELIVERY_OUTCOMES:
+        raise ValueError("outcome must be one of: " + ", ".join(DELIVERY_OUTCOMES))
+    day = childcare.parse_day(data.get("delivered_on")) or date.today()
+    if day > date.today():
+        raise ValueError("the delivery date cannot be in the future")
+    if (date.today() - day).days > 90:
+        raise ValueError("the delivery date is more than 90 days ago")
+    place = data.get("place") if data.get("place") in ("institution", "home") else "institution"
+    bw = data.get("birth_weight_kg")
+    if bw is not None and not (0.4 <= float(bw) <= 6.0):
+        raise ValueError("birth weight must be between 0.4 and 6 kg")
+    mother_symptoms = [c for c in data.get("mother_symptoms") or [] if c in MOTHER_SYMPTOMS]
+    baby_symptoms = [c for c in data.get("baby_symptoms") or [] if c in BABY_SYMPTOMS]
+    when = min(now(), datetime.combine(day, datetime.min.time(), tzinfo=timezone.utc).replace(hour=12))
+    baby = None
+    with _lock:
+        conn = db()
+        m = _row(conn.execute("SELECT * FROM beneficiaries WHERE id=? AND worker_id=?", (bid, worker_id)).fetchone())
+        if not m:
+            return None
+        if m["kind"] != "pregnant":
+            raise ValueError("only a pregnant woman can have a delivery recorded")
+        conn.execute("UPDATE beneficiaries SET kind='postnatal', delivered_on=?, delivery=?, pregnancy_months=NULL, "
+                     "months_recorded_on=NULL, version=COALESCE(version,1)+1 WHERE id=?",
+                     (day.isoformat(), json.dumps({"outcome": outcome, "place": place}, ensure_ascii=False), bid))
+        if outcome == "live_birth":
+            baby = {"id": "b_" + uuid.uuid4().hex[:10], "worker_id": worker_id,
+                    "name": _clean(data.get("baby_name"), 80) or f"Baby of {m['name']}",
+                    "name_latin": _clean(data.get("baby_name"), 80) or f"Baby of {m['name_latin'] or m['name']}",
+                    "kind": "newborn", "village": m["village"], "phone": m["phone"], "husband": None,
+                    "pregnancy_months": None, "months_recorded_on": None, "child_age_months": 0, "last_visit_at": None,
+                    "created_at": iso(), "address": m["address"], "dob": day.isoformat(), "consent_at": m.get("consent_at"),
+                    "mother_id": bid, "delivered_on": day.isoformat(),
+                    "delivery": json.dumps({"place": place, "sex": data.get("baby_sex") if data.get("baby_sex") in ("girl", "boy") else None,
+                                            "birth_weight_kg": bw}, ensure_ascii=False)}
+            conn.execute("INSERT INTO beneficiaries (id,worker_id,name,name_latin,kind,village,phone,husband,pregnancy_months,"
+                         "months_recorded_on,child_age_months,last_visit_at,created_at,address,dob,consent_at,mother_id,delivered_on,delivery) "
+                         "VALUES (:id,:worker_id,:name,:name_latin,:kind,:village,:phone,:husband,:pregnancy_months,:months_recorded_on,"
+                         ":child_age_months,:last_visit_at,:created_at,:address,:dob,:consent_at,:mother_id,:delivered_on,:delivery)", baby)
+        _log_change(conn, worker_id, "delivery", bid, {"outcome": outcome, "place": place, "baby_id": baby["id"] if baby else None}, by)
+        conn.commit()
+    key = f"delivery-{bid}"
+    if mother_symptoms:
+        save_visit(worker_id, {"client_id": key + "-mother", "beneficiary_id": bid, "transcript": "Delivery recorded",
+                               "fields": {"patient_name": m["name"], "symptoms": mother_symptoms}, "source": "delivery"}, when=when)
+    if baby:
+        fields = {"patient_name": baby["name"], "symptoms": baby_symptoms, "notes": "Birth"}
+        if bw is not None:
+            fields |= {"birth_weight_kg": float(bw), "weight_kg": float(bw)}
+        save_visit(worker_id, {"client_id": key + "-baby", "beneficiary_id": baby["id"], "transcript": "Birth recorded",
+                               "fields": fields, "source": "delivery"}, when=when)
+        for code in (["bcg", "opv0", "hepb0"] if data.get("birth_doses_given") else []):
+            record_vaccination(worker_id, baby["id"], code, day.isoformat(), by)
+    return {"mother": get_beneficiary(bid), "baby": get_beneficiary(baby["id"]) if baby else None}
 
 
 def get_visit(vid: str) -> dict:
@@ -567,6 +828,23 @@ def visit_interval_days(b: dict) -> int:
     return 30
 
 
+def _child_or_postnatal_due(b: dict, today: date) -> tuple[str, int, date] | None:
+    """(reason, priority, date it fell due) for a postnatal mother, newborn or child with a scheduled need, else None."""
+    if b["kind"] in ("postnatal", "newborn") and b.get("delivered_on"):
+        delivered = childcare.parse_day(b["delivered_on"])
+        home = '"place": "home"' in (b.get("delivery") or "") if isinstance(b.get("delivery"), str) else False
+        rows = db().execute("SELECT created_at FROM visits WHERE beneficiary_id=? AND removed_at IS NULL AND source!='delivery'",
+                            (b["id"],)).fetchall()
+        due = childcare.postnatal_due(delivered, [date.fromisoformat(r["created_at"][:10]) for r in rows], home, today)
+        if due:
+            return "postnatal_due", 1, due["due_on"]
+    if b["kind"] in ("child", "newborn"):
+        nxt = childcare.next_vaccine_visit(vaccine_card(b))
+        if nxt:
+            return ("vaccine_overdue" if nxt["status"] == "overdue" else "vaccine_due"), 1, childcare.parse_day(nxt["due_on"])
+    return None
+
+
 def due_today(worker_id: str) -> list[dict]:
     """Beneficiaries due a visit today, most urgent first."""
     today = date.today()
@@ -578,8 +856,13 @@ def due_today(worker_id: str) -> list[dict]:
         last = date.fromisoformat(b["last_visit_at"][:10]) if b["last_visit_at"] else None
         due = (last + timedelta(days=visit_interval_days(b))) if last else today
         reason = None
+        extra = _child_or_postnatal_due(b, today)
         if b["id"] in active and last and last < today:
             reason, priority = "referral_followup", 0
+        elif extra:
+            reason, priority, due = extra
+        elif b["kind"] == "postnatal":
+            continue  # postnatal visits follow the delivery schedule only
         elif due <= today:
             reason, priority = ("overdue" if (today - due).days > 3 else "due"), 1
         if reason:

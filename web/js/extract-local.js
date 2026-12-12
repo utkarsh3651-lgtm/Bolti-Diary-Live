@@ -19,7 +19,8 @@ export function wordsToDigits(text) {
     if (/^\s+$/.test(raw)) { if (run) run.ws = raw; else out.push(raw); continue; }
     let tok = raw.toLowerCase().replace(/[,.।]/g, '');
     let half = 0;
-    if (tok.startsWith('साडे') && tok.length > 4) { half = 0.5; tok = tok.slice(4); }
+    const halfPrefix = ['साढ़े', 'साढे', 'साडे'].find((p) => tok.startsWith(p) && tok.length > p.length);
+    if (halfPrefix) { half = 0.5; tok = tok.slice(halfPrefix.length); }
     const n = EN_UNITS[tok] ?? EN_TENS[tok] ?? HI[tok];
     if (n !== undefined) {
       if (!run) run = { value: 0, current: 0 };
@@ -44,17 +45,17 @@ export function wordsToDigits(text) {
 
 const SYMPTOMS = {
   swelling_face_hands: /(swell\w*|सूजन|सूज|sujan|soojan)[^,]{0,25}(face|hand|चेहर|हाथ|हात)|(face|hand|चेहर|हाथ|हात)\S*[^,]{0,20}(swell\w*|सूजन|सूज|sujan)/,
-  swelling_feet: /swell\w*|सूजन|सूज\b|सूज |sujan|soojan/,
+  swelling_feet: /swell\w*|सूजन|सूज(?![ऀ-ॿ])|sujan|soojan/,
   headache: /headache|head ache|head pain|सिर ?दर्द|सिरदर्द|sir dard|डोकेदुखी|डोकं दुख|डोके दुख/,
-  blurred_vision: /blur\w*|vision|धुंधला|धुंधल|dhundhla|अंधुक|आँखों के आगे अंधेरा|दिखाई कम/,
+  blurred_vision: /blur\w*|vision|धुंधला|धुंधल|dhundhla|अंधुक|आँखों के आगे अंधेरा|दिखाई कम|डोळ्यांपुढे अंधारी|डोळ्यां ?समोर अंधारी/,
   bleeding: /bleed\w*|blood (coming|loss)|खून आ|खून जा|ब्लीडिंग|रक्तस्राव|रक्तस्त्राव|khoon/,
   convulsions: /convuls\w*|fits?\b|seizure|दौरा|दौरे|झटके|आकडी|फिट/,
   fever: /fever|बुखार|bukhar|ताप/,
   severe_abdominal_pain: /(severe|bahut|tez|तेज़|तेज|बहुत|खूप|तीव्र)[^,]{0,15}(abdominal|stomach|belly|pet|पेट|पोट)[^,]{0,10}(pain|dard|दर्द|दुख|वेदना)|(abdominal|stomach) pain/,
-  reduced_fetal_movement: /baby (not|less|isn't|is not) mov\w*|(less|reduced|no) (fetal|foetal|baby) movement|बच्चा (कम )?(नहीं )?हिल|हलचल कम|हालचाल कमी|बाळ हलत नाही/,
+  reduced_fetal_movement: /baby (not|less|isn't|is not) mov\w*|(less|reduced|no) (fetal|foetal|baby) movement|बच्चा (कम )?(नहीं )?हिल|हलचल कम|हालचाल कमी|बाळ हलत नाही|(baby|child) (is )?(not|barely) moving/,
   leaking_fluid: /leak\w*|water (broke|break)|पानी (आ|गिर|जा)|पाणी (गेल|जात)/,
-  breathlessness: /breathless\w*|short(ness)? of breath|सांस फूल|साँस फूल|सांस लेने में|दम लाग|धाप/,
-  vomiting: /vomit\w*|उल्टी|उलटी|ulti/,
+  breathlessness: /breathless\w*|short(ness)? of breath|सांस फूल|साँस फूल|सांस लेने में|दम लाग|दम फूल|दम फुल|धाप/,
+  vomiting: /vomit\w*|उल्टी|उलटी|उल्टियां|उलट्या|ulti/,
   weakness: /weak\w*|tired\w*|कमज़ोरी|कमजोरी|अशक्त|थकवा/,
   dizziness: /dizz\w*|चक्कर|chakkar/,
   diarrhoea: /diarr?h?o?ea|loose motion|दस्त|जुलाब|julab/,
@@ -113,9 +114,10 @@ export function extractLocal(note) {
   if (muac) fields.muac_cm = Number(muac[1]);
 
   for (const clause of clauses(text)) {
-    const negated = NEG.test(clause);
     for (const [code, re] of Object.entries(SYMPTOMS)) {
       if (!re.test(clause)) continue;
+      // test for "no" / "not" outside the matched words, so "baby is not moving" is a symptom, not a denial
+      const negated = NEG.test(clause.replace(new RegExp(re.source, 'g'), ' '));
       if (code === 'swelling_feet' && SYMPTOMS.swelling_face_hands.test(clause)) continue;
       let c = code;
       if (code === 'headache' && SEVERE.test(clause)) c = 'severe_headache';
@@ -136,7 +138,7 @@ export function extractLocal(note) {
   let name = visited ? visited[1] : null;
   if (!name) {
     const words = original.replace(/[,.।:;!?]/g, ' ').split(/\s+/).filter(Boolean);
-    name = words.find((wd) => !STOP.has(wd.toLowerCase()) && !/\d/.test(wd)) || null;
+    name = words.find((wd) => !STOP.has(wd.toLowerCase()) && !/\d/.test(wd) && !/^(baby|child|infant|बच्चा|बच्ची|बाळ|शिशु)$/i.test(wd)) || null;
     if (name && (EN_UNITS[name.toLowerCase()] !== undefined || HI[name] !== undefined || /^(bp|बीपी|baby|child|बच्चा|बाळ)$/i.test(name))) name = null;
   }
   if (name) {

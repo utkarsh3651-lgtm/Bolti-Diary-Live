@@ -2,7 +2,7 @@
 // Read-back and briefings use Gemini TTS when online; the phone's own voice is only a fallback when offline.
 import { api, state } from './api.js';
 
-const LOCALE = { en: 'en-IN', hi: 'hi-IN', mr: 'mr-IN' };
+const LOCALE = { en: 'en-IN', hi: 'hi-IN', mr: 'mr-IN', bn: 'bn-IN', te: 'te-IN' };
 
 let active = null; // current capture session
 
@@ -12,17 +12,59 @@ let active = null; // current capture session
  */
 export function listen({ lang, onInterim, onLevel, onState, maxMs = 45000, silenceMs = 1800, short = false } = {}) {
   stopListening();
-  if (pickSttEngine() === 'none') return Promise.reject(Object.assign(new Error('no-stt'), { code: 'no-stt' }));
+  const engine = pickSttEngine();
+  if (engine === 'none') return Promise.reject(Object.assign(new Error('no-stt'), { code: 'no-stt' }));
+  if (engine === 'device') return listenDevice({ lang, onInterim, onLevel, onState, maxMs, silenceMs: short ? 1300 : silenceMs });
   return listenGemini({ lang, onInterim, onLevel, onState, maxMs, silenceMs: short ? 1300 : silenceMs });
 }
 
 export function stopListening() { if (active) active.stop(); }
 export const isListening = () => !!active;
 
-/** Voice input needs the server (Gemini) and a microphone. Offline, the worker types the note instead. */
+const DeviceSR = () => window.SpeechRecognition || window.webkitSpeechRecognition || null;
+
+/**
+ * Which engine hears the worker.
+ *   gemini  the phone records and the server transcribes (best accuracy, needs a network)
+ *   device  the phone's own recogniser, used only when there is no network. It works only if the phone has an
+ *           offline speech pack for the language; otherwise it stops with 'no-stt' and the worker types the note.
+ *   none    nothing is available: type the note.
+ */
 export function pickSttEngine() {
   const ready = !!state.health?.ai && navigator.onLine && !!navigator.mediaDevices?.getUserMedia && 'MediaRecorder' in window;
-  return ready ? 'gemini' : 'none';
+  if (ready) return 'gemini';
+  return !navigator.onLine && DeviceSR() ? 'device' : 'none';
+}
+
+/** Offline dictation with the phone's own speech recogniser. Asks the browser to keep the audio on the phone. */
+function listenDevice({ lang, onInterim, onLevel, onState, maxMs, silenceMs }) {
+  return new Promise((resolve, reject) => {
+    const rec = new (DeviceSR())();
+    rec.lang = LOCALE[lang] || 'en-IN';
+    rec.interimResults = true; rec.continuous = true; rec.maxAlternatives = 1;
+    if ('processLocally' in rec) rec.processLocally = true; // never send audio away; fails if no offline pack
+    let text = '', interim = '', done = false, quiet = null;
+    const finish = (err) => {
+      if (done) return; done = true;
+      clearTimeout(quiet); clearTimeout(cap); active = null; onState?.('idle');
+      if (err) reject(Object.assign(new Error('no-stt'), { code: 'no-stt', cause: err })); else resolve((text + ' ' + interim).trim());
+    };
+    const bump = () => { clearTimeout(quiet); quiet = setTimeout(() => rec.stop(), silenceMs + 1200); };
+    const cap = setTimeout(() => rec.stop(), maxMs);
+    rec.onresult = (ev) => {
+      interim = '';
+      for (let i = ev.resultIndex; i < ev.results.length; i++) {
+        const r = ev.results[i];
+        if (r.isFinal) text += ' ' + r[0].transcript; else interim += r[0].transcript;
+      }
+      onInterim?.((text + ' ' + interim).trim()); bump();
+    };
+    rec.onerror = (ev) => finish(ev.error === 'no-speech' || ev.error === 'aborted' ? null : ev.error || 'error');
+    rec.onend = () => finish();
+    active = { stop: () => { try { rec.stop(); } catch { /* already stopped */ } } };
+    onState?.('listening');
+    try { rec.start(); bump(); } catch (e) { finish(e.message || 'error'); }
+  });
 }
 
 async function levelMeter(onLevel) {
