@@ -31,7 +31,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi import WebSocket, WebSocketDisconnect
 
-from . import rules, store
+from . import childcare, rules, store
 
 log = logging.getLogger("bolti.live")
 
@@ -64,6 +64,7 @@ MODE_RULES = {
     "ask": "You can only look things up on this screen. If she asks to record or change anything, tell her to use the Speak screen. "
            "Never say a record was changed.",
     "record": "To record a visit, collect the name and only the values she says, then call propose_visit. "
+              "For a baby, also take the birth weight and any vaccines she says were given (vaccines_given). "
               "To add a woman or child, call propose_new_person with what she said. "
               "To change a name or an address, call propose_change. To remove a visit, call propose_removal; she picks the reason on her screen. "
               "Each proposal appears as a card, and she taps Save or Remove. Never say anything is saved or removed until she has tapped. "
@@ -200,7 +201,9 @@ def _gaps(worker_id: str, args: dict) -> dict:
 
 SYMPTOM_CODES = sorted(rules.RULES["symptom_codes"].keys())
 _NUM_RANGES = {"systolic": (60, 250), "diastolic": (30, 160), "hemoglobin": (3, 18), "weight_kg": (2, 200),
-               "muac_cm": (5, 30), "pregnancy_months": (0.5, 9.5), "child_age_months": (0, 60)}
+               "muac_cm": (5, 30), "pregnancy_months": (0.5, 9.5), "child_age_months": (0, 60),
+               "birth_weight_kg": (0.4, 6)}
+VACCINE_CODES = [d["code"] for d in childcare.DOSES]
 _PROPOSE_PROPS = {
     "name": {"type": "STRING", "description": "The woman's or child's name, as the worker said it"},
     "beneficiary_type": {"type": "STRING", "enum": ["pregnant", "child"]},
@@ -208,6 +211,9 @@ _PROPOSE_PROPS = {
     "child_age_months": {"type": "INTEGER"},
     "systolic": {"type": "INTEGER"}, "diastolic": {"type": "INTEGER"},
     "hemoglobin": {"type": "NUMBER"}, "weight_kg": {"type": "NUMBER"}, "muac_cm": {"type": "NUMBER"},
+    "birth_weight_kg": {"type": "NUMBER", "description": "Baby's weight at birth in kg, for example 2.4"},
+    "vaccines_given": {"type": "ARRAY", "description": "Vaccine doses given today or just confirmed from the child's card",
+                       "items": {"type": "STRING", "enum": VACCINE_CODES}},
     "symptoms": {"type": "ARRAY", "items": {"type": "STRING", "enum": SYMPTOM_CODES}},
     "medicines": {"type": "ARRAY", "items": {"type": "OBJECT", "properties": {
         "name": {"type": "STRING"}, "quantity": {"type": "INTEGER"}}, "required": ["name", "quantity"]}},
@@ -240,6 +246,12 @@ def _propose(worker_id: str, args: dict) -> dict:
         return {"error": f"unknown symptom {unknown[0]}; ask the worker to describe it again"}
     if symptoms:
         fields["symptoms"] = symptoms
+    vaccines = [str(v) for v in args.get("vaccines_given") or []]
+    bad = [v for v in vaccines if v not in childcare.CODES]
+    if bad:
+        return {"error": f"unknown vaccine {bad[0]}; ask the worker which vaccine it was"}
+    if vaccines:
+        fields["vaccines_given"] = list(dict.fromkeys(vaccines))
     meds = []
     for m in args.get("medicines") or []:
         try:
@@ -254,8 +266,11 @@ def _propose(worker_id: str, args: dict) -> dict:
         fields["medicines"] = meds
 
     match = store.find_beneficiary(worker_id, name, name)
-    risk = rules.evaluate_with_history(fields, store.bp_history(match["id"]) if match else [])
+    risk = rules.evaluate_with_history(fields, store.bp_history(match["id"]) if match else [],
+                                       kind=match["kind"] if match else fields.get("beneficiary_type"),
+                                       age_months=match.get("age_months") if match else fields.get("child_age_months"))
     codes = rules.RULES["symptom_codes"]
+    dose_names = {d["code"]: d["name"] for d in childcare.DOSES}
     draft = {
         "kind": "visit",
         "fields": fields,
@@ -265,6 +280,7 @@ def _propose(worker_id: str, args: dict) -> dict:
         "risk": risk["level"],
         "reasons": [r["text"] for r in risk["reasons"]],
         "symptoms": [codes.get(s, codes["other"]) for s in symptoms],
+        "vaccines": [dose_names[v] for v in fields.get("vaccines_given", [])],
     }
     return {"draft": draft, "status": "shown to the worker; not saved until she taps Save"}
 

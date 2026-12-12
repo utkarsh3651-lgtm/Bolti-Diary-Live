@@ -5,6 +5,7 @@
 // which calls the normal endpoint, and the server re-runs the rules before it saves.
 import { api, saveVisit, sendChange } from './api.js';
 import { getLang, t } from './i18n.js';
+import { extraText } from './extras.js';
 
 const RISK_KEYS = { refer: 'draft_risk_refer', watch: 'draft_risk_watch', none: 'draft_risk_none' };
 const LANG_TAG = { en: 'en-IN', hi: 'hi-IN', mr: 'mr-IN', bn: 'bn-IN', te: 'te-IN' };
@@ -137,6 +138,8 @@ export function mountLive(root, { mode = 'ask' } = {}) {
     if (f.hemoglobin) lines.push(`${t('draft_hb')}: ${f.hemoglobin}`);
     if (f.weight_kg) lines.push(`${t('draft_weight')}: ${f.weight_kg} kg`);
     if (f.muac_cm) lines.push(`${t('draft_muac')}: ${f.muac_cm} cm`);
+    if (f.birth_weight_kg) lines.push(`${extraText('birth_weight')}: ${f.birth_weight_kg}`);
+    (d.vaccines || []).forEach((v) => lines.push(`${extraText('vac_title')}: ${pick(v)}`));
     (d.symptoms || []).forEach((s) => lines.push(pick(s)));
     (f.medicines || []).forEach((m) => lines.push(`${m.name}: ${m.quantity}`));
     return lines;
