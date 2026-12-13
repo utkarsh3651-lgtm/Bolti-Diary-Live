@@ -25,6 +25,7 @@ import base64
 import json
 import logging
 import os
+import re
 import time
 import uuid
 from datetime import datetime, timedelta
@@ -84,7 +85,14 @@ MODE_RULES = {
               "For a removal, ask why (mistake, duplicate or wrong woman) and pass it as reason. "
               "For removing a visit, taking a person off her list or undoing a vaccine, ask her to say yes to confirm, and pass "
               "confirmed=true only after she has. Never call approve_card unless a card is waiting and she has clearly said yes "
-              "in this turn. Say a record is saved only after approve_card says it was saved.",
+              "in this turn. Say a record is saved only after approve_card says it was saved. "
+              "SCREEN CONTROL. Prefer a specific tool when one fits (open_person, open_register, download_register, "
+              "download_hmis, approve_card). For anything else, call look_at_screen to see the tabs, filters, buttons and fields "
+              "that are on the screen, then press_control with the control id, or type_into for a field. A tab or a filter is a "
+              "control. After pressing, call look_at_screen again if you need to see the new screen. Press only what she asked for. "
+              "Each control may show a context, such as the person it belongs to: check it matches before you press. "
+              "A control marked needs_clear_yes (anything that deletes, resets, signs out or sends a message) needs her to say "
+              "yes first; then pass confirmed=true. Never press anything on the sign-in screen and never type a PIN or password.",
 }
 
 # ------------------------------------------------------------------ tool registry
@@ -533,6 +541,66 @@ def _approve_card(worker_id: str, args: dict) -> dict:
 @tool("discard_card", "Dismiss the card that is waiting, when the worker says no or cancel.", modes=WRITE_ONLY, client="discard")
 def _discard_card(worker_id: str, args: dict) -> dict:
     return {}
+
+
+REGISTER_NAMES = list(store.REGISTERS)
+_MONTH = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
+
+
+@tool("open_register", "Open one of the registers, or the monthly HMIS summary.", {
+    "register": {"type": "STRING", "enum": REGISTER_NAMES + ["hmis"]}}, ("register",), client="navigate")
+def _open_register(worker_id: str, args: dict) -> dict:
+    name = args.get("register")
+    if name not in REGISTER_NAMES + ["hmis"]:
+        return {"error": "unknown register", "registers": REGISTER_NAMES + ["hmis"]}
+    return {"route": f"#/registers/{name}", "register": name}
+
+
+@tool("download_register", "Download one register as a CSV file to the worker's phone.", {
+    "register": {"type": "STRING", "enum": REGISTER_NAMES}}, ("register",), client="download")
+def _download_register(worker_id: str, args: dict) -> dict:
+    name = args.get("register")
+    if name not in REGISTER_NAMES:
+        return {"error": "unknown register", "registers": REGISTER_NAMES}
+    return {"url": f"/api/registers/{name}?format=csv", "filename": f"bolti-{name}-register.csv"}
+
+
+@tool("download_hmis", "Download the monthly HMIS summary as a CSV file. Leave the month out for this month.", {
+    "month": {"type": "STRING", "description": "The month as YYYY-MM, if she named one"}}, client="download")
+def _download_hmis(worker_id: str, args: dict) -> dict:
+    month = _str(args.get("month"), 20)
+    if month and not _MONTH.match(month):
+        return {"error": "the month must look like 2026-11"}
+    suffix = f"&month={month}" if month else ""
+    return {"url": f"/api/reports/hmis?format=csv{suffix}", "filename": f"bolti-hmis-{month or 'this-month'}.csv"}
+
+
+@tool("look_at_screen", "List what can be tapped or filled on the current screen: tabs, filters, buttons, links and "
+      "fields, each with an id, a label, whether it is selected, and the person or card it belongs to.", client="look")
+def _look_at_screen(worker_id: str, args: dict) -> dict:
+    return {}
+
+
+@tool("press_control", "Tap one control from look_at_screen, by its id. Use it for tabs, filters and buttons that have no "
+      "tool of their own.", {
+          "control": {"type": "STRING", "description": "The id from look_at_screen, for example c3"},
+          "confirmed": {"type": "BOOLEAN", "description": "True only after a clear spoken yes, for controls marked needs_clear_yes"},
+      }, ("control",), modes=WRITE_ONLY, client="press")
+def _press_control(worker_id: str, args: dict) -> dict:
+    control = _str(args.get("control"), 12)
+    if not re.match(r"^c\d{1,3}$", control or ""):
+        return {"error": "use an id from look_at_screen, like c3"}
+    return {"control": control, "confirmed": bool(args.get("confirmed"))}
+
+
+@tool("type_into", "Type text into a field from look_at_screen, such as a search box. Never for PINs or passwords.", {
+    "control": {"type": "STRING", "description": "The id from look_at_screen"},
+    "text": {"type": "STRING"}}, ("control", "text"), modes=WRITE_ONLY, client="type")
+def _type_into(worker_id: str, args: dict) -> dict:
+    control = _str(args.get("control"), 12)
+    if not re.match(r"^c\d{1,3}$", control or ""):
+        return {"error": "use an id from look_at_screen, like c3"}
+    return {"control": control, "text": _str(args.get("text"), 200)}
 
 
 TOOL_DECLARATIONS = [entry["decl"] for entry in _TOOLS.values()]

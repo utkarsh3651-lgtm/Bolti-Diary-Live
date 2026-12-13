@@ -16,7 +16,8 @@ from app import live, seed, store  # noqa: E402
 
 seed.seed()
 
-CLIENT = {"current_screen", "go_to", "open_person", "go_back", "read_screen", "set_language", "approve_card", "discard_card"}
+CLIENT = {"current_screen", "go_to", "open_person", "go_back", "read_screen", "set_language", "approve_card", "discard_card",
+          "open_register", "download_register", "download_hmis", "look_at_screen", "press_control", "type_into"}
 
 
 def test_every_action_tool_is_declared_and_marked_for_the_browser():

@@ -50,7 +50,7 @@ REFUSAL = {
 _LEAK = re.compile(
     r"\b(gemini|google|vertex|openai|chatgpt|gpt-?\d|anthropic|claude|llm|fastapi|sqlite|python|api key)\b"
     r"|language model|large language|trained (by|on)|system (prompt|instruction)|my (instructions|programming)"
-    r"|\b(propose|list|find|worker)_[a-z_]{3,}\b"
+    r"|\b(propose|list|find|worker|look|press|type|open|approve|discard|download|current|read|set|go)_[a-z_]{2,}\b"
     r"|भाषा मॉडल|लैंग्वेज मॉडल|भाषा मॉडेल|लँग्वेज मॉडेल|गूगल|गुगल|जेमिनी|जेमिनाई|सिस्टम प्रॉम्प्ट|सिस्टम निर्देश"
     r"|জেমিনি|গুগল|গুগ্ল|ল্যাঙ্গুয়েজ মডেল|జెమిని|గూగుల్|లాంగ్వేజ్ మోడల్",
     re.IGNORECASE,

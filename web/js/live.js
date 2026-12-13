@@ -89,10 +89,10 @@ function createSession() {
     return x;
   };
   // `undo` (optional) is an async function that reverses the change and returns the new chip text.
-  const chip = (text, ok = true, undo = null) => {
+  const chip = (text, ok = true, undo = null, undoLabel = '') => {
     const c = el('div', `live-chip${ok ? '' : ' fail'}`, text);
     if (undo) {
-      const b = button('live-chip-undo', t('draft_undo'), async () => {
+      const b = button('live-chip-undo', undoLabel || t('draft_undo'), async () => {
         b.disabled = true;
         try { c.textContent = await undo(); } catch { c.textContent = t('draft_fail'); c.classList.add('fail'); }
       });
@@ -162,7 +162,93 @@ function createSession() {
 
   // ---- voice actions. The server has already checked the arguments; the browser carries them out and answers.
   const pendingCard = () => { cards = cards.filter((c) => c.card.isConnected); return cards[cards.length - 1] || null; };
-  const ROUTE_OK = /^#\/(home|record|alerts|registers|ask|b\/[\w-]+)$/;
+  const ROUTE_OK = /^#\/(home|record|alerts|registers(\/[a-z_]+)?|ask|b\/[\w-]+)$/;
+  // ---- seeing and pressing what is on screen: tabs, filters and buttons that have no tool of their own
+  const controls = new Map();
+  const DANGEROUS = /erase|delete|remove|sign.?out|log.?out|reset|clear all|हटा|मिटा|साइन आउट|काढ|पुसा/i;
+  const OUTBOUND = /notify|whats.?app|\bsend\b|\bshare\b|भेज|संदेश|पाठव/i;
+  const SELECTABLE = 'a[href], button, [role="tab"], [role="radio"], [role="switch"], input:not([type="hidden"]), select, textarea, summary, [data-act], [data-x], [data-set]';
+  const clean = (x, n = 60) => String(x || '').replace(/\s+/g, ' ').trim().slice(0, n);
+  // visible: no hidden or display:none ancestor (a child of a hidden panel still reports its own display as visible)
+  const seen = (e) => {
+    for (let n = e; n && n !== document.body; n = n.parentElement) {
+      if (n.hidden) return false;
+      const cs = getComputedStyle(n);
+      if (cs.display === 'none' || cs.visibility === 'hidden') return false;
+    }
+    return true;
+  };
+  const labelOf = (e) => clean(e.getAttribute('aria-label') || e.getAttribute('title') || e.textContent || e.getAttribute('placeholder') || e.value);
+  const contextOf = (e) => {
+    const box = e.closest('article, li, .card, .alert-card, tr, .worker-card');
+    const h = box && box.querySelector('h1, h2, h3, h4, b, strong');
+    return h ? clean(h.textContent, 40) : '';
+  };
+  const kindOf = (e) => (e.matches('input[type="checkbox"], [role="switch"]') ? 'toggle' : e.matches('input, textarea, select') ? 'field'
+    : e.getAttribute('role') === 'tab' ? 'tab' : e.matches('a') ? 'link' : 'button');
+  const sensitiveField = (e) => /pass|pin|otp|code/i.test(`${e.type} ${e.name} ${e.id} ${e.autocomplete} ${e.getAttribute('aria-label') || ''}`);
+  const look = () => {
+    if (document.body.dataset.route === 'login') return { error: 'sign-in is done by hand' };
+    controls.clear();
+    const out = [];
+    const roots = [document.getElementById('view'), document.querySelector('#sheet:not([hidden])'), document.getElementById('topbar')].filter(Boolean);
+    for (const r of roots) {
+      for (const e of r.querySelectorAll(SELECTABLE)) {
+        if (out.length >= 60) break;
+        if (e.closest('.live, .bolti-dock, .live-draft') || !seen(e)) continue;
+        const label = labelOf(e);
+        if (!label) continue;
+        const id = `c${out.length + 1}`;
+        const sensitive = e.classList.contains('danger') || DANGEROUS.test(label) || DANGEROUS.test(`${e.dataset.x || ''} ${e.dataset.act || ''}`)
+          || OUTBOUND.test(label) || e.dataset.act === 'notify';
+        controls.set(id, { el: e, label, sensitive });
+        const selected = ['aria-selected', 'aria-current', 'aria-pressed', 'aria-checked'].some((a) => { const v = e.getAttribute(a); return v && v !== 'false'; }) || e.classList.contains('on') || e.checked === true;
+        out.push({ id, label, kind: kindOf(e), ...(selected ? { selected: true } : {}), ...(e.disabled ? { disabled: true } : {}),
+          ...(contextOf(e) ? { context: contextOf(e) } : {}), ...(sensitive ? { needs_clear_yes: true } : {}),
+          ...(kindOf(e) === 'field' && !sensitiveField(e) ? { value: clean(e.value, 40) } : {}) });
+      }
+    }
+    return { screen: document.body.dataset.route || '', title: clean(document.querySelector('#view h1')?.textContent, 60), controls: out };
+  };
+  const press = async ({ control, confirmed }) => {
+    const c = controls.get(control);
+    if (!c || !c.el.isConnected) return { error: 'the screen changed; look at the screen again' };
+    if (document.body.dataset.route === 'login') return { error: 'sign-in is done by hand' };
+    if (c.sensitive && !confirmed) return { error: 'ask her to say yes first, then call again with confirmed=true' };
+    if (c.el.disabled) return { error: 'that control is not available right now' };
+    c.el.click();
+    await new Promise((r) => setTimeout(r, 350));
+    return { ok: true, pressed: c.label, screen: document.body.dataset.route || '', title: clean(document.querySelector('#view h1')?.textContent, 60) };
+  };
+  const typeInto = ({ control, text }) => {
+    const c = controls.get(control);
+    if (!c || !c.el.isConnected) return { error: 'the screen changed; look at the screen again' };
+    const e = c.el;
+    if (!e.matches('input, textarea, select')) return { error: 'that is not a field' };
+    if (sensitiveField(e)) return { error: 'PINs and passwords are typed by hand' };
+    e.focus();
+    e.value = String(text ?? '').slice(0, 200);
+    e.dispatchEvent(new Event('input', { bubbles: true }));
+    e.dispatchEvent(new Event('change', { bubbles: true }));
+    return { ok: true, typed_into: c.label };
+  };
+  const FILE_OK = /^\/api\/(registers\/[a-z_]+|reports\/hmis)\?/;
+  const download = async ({ url, filename }) => {
+    if (!FILE_OK.test(url || '') || !/format=csv/.test(url)) return { error: 'that is not a file Bolti can download' };
+    const full = url.includes('/api/reports/hmis') ? `${url}&lang=${getLang()}` : url;
+    const name = clean(filename, 80).replace(/[^\w.\-]/g, '_') || 'bolti-file.csv';
+    const save = async () => {
+      const blob = await (await api(full, { raw: true })).blob();
+      const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: name });
+      document.body.append(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    };
+    try { await save(); } catch (e) { return { error: e.status === 0 ? 'the phone is offline' : 'the file could not be fetched' }; }
+    // If the browser blocked the automatic download, this button (a real tap) saves it.
+    chip(t('file_saved', { name }), true, async () => { await save(); return t('file_saved', { name }); }, t('file_again'));
+    return { ok: true, file: name, note: 'the file was sent to the phone; a button stays on screen in case the browser blocked it' };
+  };
+
   const actions = {
     current_screen: () => {
       const c = pendingCard();
@@ -174,6 +260,7 @@ function createSession() {
       return { ok: true, opened: route };
     },
     back: () => { history.back(); return { ok: true }; },
+    look, press, type: typeInto, download,
     read: () => ({ text: hooks.screenText() }),
     language: ({ language }) => { hooks.setLanguage(language); return { ok: true, language }; },
     approve: (a) => { const c = pendingCard(); return c ? c.approve(a) : { error: 'no card is waiting' }; },
