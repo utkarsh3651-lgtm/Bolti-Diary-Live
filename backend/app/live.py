@@ -66,7 +66,8 @@ SYSTEM = (
 MODE_RULES = {
     "ask": "You can only look things up on this screen. If she asks to record or change anything, tell her to use the Speak screen. "
            "Never say a record was changed.",
-    "record": "To record a visit, collect the name and only the values she says, then call propose_visit. "
+    "record": "To record a visit, call propose_visit as soon as she has given a name and at least one value. "
+              "Do not wait to collect everything: the card appears on her screen and she can add or remove fields afterwards. "
               "For a baby, also take the birth weight and any vaccines she says were given (vaccines_given). "
               "To add a woman or child, call propose_new_person with what she said. "
               "To change a name, an address, or the months of pregnancy, call propose_change. "
@@ -86,6 +87,11 @@ MODE_RULES = {
               "For removing a visit, taking a person off her list or undoing a vaccine, ask her to say yes to confirm, and pass "
               "confirmed=true only after she has. Never call approve_card unless a card is waiting and she has clearly said yes "
               "in this turn. Say a record is saved only after approve_card says it was saved. "
+              "If she describes something to record or change, call the propose_ tool first: approve_card only works on a card "
+              "that a propose_ tool has already put on screen, so without a propose_ call there is nothing to save. "
+              "EDITING A CARD. While a card is on screen she can say add this or remove that. Call card_set to add or change a field "
+              "(a reading, a symptom, a vaccine, a medicine, a name, an address) and card_remove to take one off, then read the card "
+              "back in one short sentence. Only the card on screen changes. Nothing is saved until approve_card. "
               "SCREEN CONTROL. Prefer a specific tool when one fits (open_person, open_register, download_register, "
               "download_hmis, approve_card). For anything else, call look_at_screen to see the tabs, filters, buttons and fields "
               "that are on the screen, then press_control with the control id, or type_into for a field. A tab or a filter is a "
@@ -601,6 +607,76 @@ def _type_into(worker_id: str, args: dict) -> dict:
     if not re.match(r"^c\d{1,3}$", control or ""):
         return {"error": "use an id from look_at_screen, like c3"}
     return {"control": control, "text": _str(args.get("text"), 200)}
+
+
+CARD_NUMBERS = ["systolic", "diastolic", "hemoglobin", "weight_kg", "muac_cm", "pregnancy_months", "child_age_months",
+                "birth_weight_kg"]
+CARD_SET_FIELDS = CARD_NUMBERS + ["bp", "symptom", "vaccine", "medicine", "name", "address"]
+CARD_REMOVE_FIELDS = CARD_NUMBERS + ["bp", "symptom", "vaccine", "medicine", "address"]
+
+
+@tool("card_set", "Add a field to the card on screen, or change one. Use it when she says also add, change or it is. "
+      "For bp, value is like 120/80. For a symptom, a vaccine or a medicine, value is its code or name "
+      "(a medicine also needs quantity).", {
+          "field": {"type": "STRING", "enum": CARD_SET_FIELDS},
+          "value": {"type": "STRING"},
+          "quantity": {"type": "INTEGER", "description": "Tablets, for a medicine only"},
+      }, ("field", "value"), modes=WRITE_ONLY, client="card_set")
+def _card_set(worker_id: str, args: dict) -> dict:
+    field = args.get("field")
+    value = _str(args.get("value"), 80)
+    if field not in CARD_SET_FIELDS or not value:
+        return {"error": "say which field and the value"}
+    if field in CARD_NUMBERS:
+        try:
+            v = float(value)
+        except ValueError:
+            return {"error": f"{field} must be a number"}
+        lo, hi = _NUM_RANGES[field]
+        if not lo <= v <= hi:
+            return {"error": f"{field} is outside {lo} to {hi}; ask her to repeat it"}
+        v = round(v, 1)
+        return {"field": field, "value": str(int(v) if v.is_integer() else v)}
+    if field == "bp":
+        m = re.match(r"^\s*(\d{2,3})\s*[/\\-]\s*(\d{2,3})\s*$", value)
+        if not m:
+            return {"error": "blood pressure should be like 120/80"}
+        sys_, dia = int(m.group(1)), int(m.group(2))
+        if not (_NUM_RANGES["systolic"][0] <= sys_ <= _NUM_RANGES["systolic"][1]
+                and _NUM_RANGES["diastolic"][0] <= dia <= _NUM_RANGES["diastolic"][1]):
+            return {"error": "that blood pressure is out of range; ask her to repeat it"}
+        return {"field": "bp", "value": f"{sys_}/{dia}"}
+    if field == "symptom":
+        codes = rules.RULES["symptom_codes"]
+        if value not in codes:
+            return {"error": f"unknown symptom {value}; ask her to describe it again"}
+        return {"field": "symptom", "value": value, "label": codes[value]}
+    if field == "vaccine":
+        names = {d["code"]: d["name"] for d in childcare.DOSES}
+        if value not in names:
+            return {"error": f"unknown vaccine {value}; ask her which vaccine it was"}
+        return {"field": "vaccine", "value": value, "label": names[value]}
+    if field == "medicine":
+        try:
+            quantity = int(args.get("quantity"))
+        except (TypeError, ValueError):
+            return {"error": "a medicine needs a whole-number quantity"}
+        if not 0 <= quantity <= 500:
+            return {"error": "the quantity must be from 0 to 500"}
+        return {"field": "medicine", "value": value, "quantity": quantity}
+    return {"field": field, "value": value}  # name or address
+
+
+@tool("card_remove", "Take a field off the card on screen, when she says remove, delete or never mind that. For a symptom, "
+      "a vaccine or a medicine, leave value empty to remove them all, or give the one to remove.", {
+          "field": {"type": "STRING", "enum": CARD_REMOVE_FIELDS},
+          "value": {"type": "STRING", "description": "Which symptom code, vaccine code or medicine name, if only one"},
+      }, ("field",), modes=WRITE_ONLY, client="card_remove")
+def _card_remove(worker_id: str, args: dict) -> dict:
+    field = args.get("field")
+    if field not in CARD_REMOVE_FIELDS:
+        return {"error": "say which field to remove"}
+    return {"field": field, "value": _str(args.get("value"), 80)}
 
 
 TOOL_DECLARATIONS = [entry["decl"] for entry in _TOOLS.values()]

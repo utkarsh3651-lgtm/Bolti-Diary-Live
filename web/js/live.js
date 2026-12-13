@@ -13,6 +13,24 @@ const TITLES = { visit: 'draft_title', new_person: 'draft_person', change: 'draf
                  vaccine: 'draft_vaccine', archive: 'draft_archive' };
 const FIELD_LABEL = { address: 'draft_address', name: 'draft_name', pregnancy_months: 'draft_months', child_age_months: 'draft_child_age' };
 const REASONS = [['mistake', 'reason_mistake'], ['duplicate', 'reason_duplicate'], ['wrong_woman', 'reason_wrong']];
+const RANGES = { systolic: [60, 250], diastolic: [30, 160], hemoglobin: [3, 18], weight_kg: [2, 200], muac_cm: [5, 30],
+                 pregnancy_months: [0.5, 9.5], child_age_months: [0, 60], birth_weight_kg: [0.4, 6] };
+const inRange = (field, value) => {
+  const v = parseFloat(value), r = RANGES[field];
+  return r && Number.isFinite(v) && v >= r[0] && v <= r[1] ? (Number.isInteger(v) ? v : Math.round(v * 10) / 10) : null;
+};
+const visitHasData = (f) => Object.keys(RANGES).some((k) => f[k] != null) || ['symptoms', 'vaccines_given', 'medicines'].some((k) => (f[k] || []).length);
+// Cards float above every screen, so what she is talking about is always in front of her.
+let floatEl = null;
+const floatHost = () => {
+  if (!floatEl || !floatEl.isConnected) {
+    floatEl = document.getElementById('boltiCards') || el('div', 'bolti-cards');
+    floatEl.id = 'boltiCards';
+    floatEl.setAttribute('aria-live', 'polite');
+    if (!floatEl.isConnected) document.body.appendChild(floatEl);
+  }
+  return floatEl;
+};
 const pick = (obj) => (obj && (obj[getLang()] || obj.en)) || '';
 const newId = () => (crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(16).slice(2)}`);
 const el = (tag, cls, text) => { const x = document.createElement(tag); if (cls) x.className = cls; if (text != null) x.textContent = text; return x; };
@@ -54,12 +72,12 @@ export function mountDock(host) {
       const i = S ? S.info() : null;
       const visible = !!i && i.views === 0 && !!localStorage.getItem('bolti.token') && (i.active || i.cards > 0);
       host.hidden = !visible;
+      document.documentElement.style.setProperty('--dock-h', visible ? `${host.offsetHeight}px` : '0px');
       if (!visible) { if (open) setOpen(false); return; }
       host.dataset.state = i.state;
       orb.innerHTML = i.state === 'idle' ? ICON_MIC_SM : ICON_STOP_SM;
       orb.setAttribute('aria-label', t(i.state === 'idle' ? 'live_tap' : 'live_stop'));
       line.textContent = i.cards ? t('dock_card_waiting') : (i.line || t(i.state === 'listening' ? 'dock_listening' : STATE_LABELS[i.state]));
-      if (i.cards && !open) setOpen(true);
     },
   };
   dock.refresh();
@@ -249,6 +267,12 @@ function createSession() {
     return { ok: true, file: name, note: 'the file was sent to the phone; a button stays on screen in case the browser blocked it' };
   };
 
+  const cardEdit = (op, a) => {
+    const c = pendingCard();
+    if (!c) return { error: 'no card is on screen; call the matching propose_ tool first' };
+    if (!c.edit) return { error: 'this card cannot be edited; discard it and propose it again' };
+    return c.edit(op, a.field, a.value, a);
+  };
   const actions = {
     current_screen: () => {
       const c = pendingCard();
@@ -263,8 +287,10 @@ function createSession() {
     look, press, type: typeInto, download,
     read: () => ({ text: hooks.screenText() }),
     language: ({ language }) => { hooks.setLanguage(language); return { ok: true, language }; },
-    approve: (a) => { const c = pendingCard(); return c ? c.approve(a) : { error: 'no card is waiting' }; },
-    discard: () => { const c = pendingCard(); if (!c) return { error: 'no card is waiting' }; c.discard(); return { ok: true, discarded: true }; },
+    approve: (a) => { const c = pendingCard(); return c ? c.approve(a) : { error: 'no card is waiting, so nothing was saved. If she described a visit, a new person, a change, a vaccine, an archive or a removal, call the matching propose_ tool NOW with what she said, read the card back in one short sentence and ask her to confirm; save only after that. Never tell her it is saved.' }; },
+    card_set: (a) => cardEdit('set', a),
+    card_remove: (a) => cardEdit('remove', a),
+    discard: () => { const c = pendingCard(); if (!c) return { error: 'no card is waiting, so there is nothing to discard' }; c.discard(); return { ok: true, discarded: true }; },
   };
   const runAction = async (m) => {
     let result;
@@ -303,20 +329,31 @@ function createSession() {
   };
 
   // ---- cards. Each one shows what Bolti proposes; only its button writes, through the normal endpoint.
-  const visitLines = (d) => {
+  // Each line of a card, with what removing it means (drop) so the x button and the voice use the same edit.
+  const visitItems = (d) => {
     const f = d.fields || {};
-    const lines = [d.is_new ? `${d.name} · ${t('draft_new')}` : d.name];
-    if (f.pregnancy_months) lines.push(`${t('draft_pregnant')}: ${f.pregnancy_months}`);
-    if (f.child_age_months) lines.push(`${t('draft_child')}: ${f.child_age_months}`);
-    if (f.systolic) lines.push(`${t('draft_bp')}: ${f.systolic}/${f.diastolic}`);
-    if (f.hemoglobin) lines.push(`${t('draft_hb')}: ${f.hemoglobin}`);
-    if (f.weight_kg) lines.push(`${t('draft_weight')}: ${f.weight_kg} kg`);
-    if (f.muac_cm) lines.push(`${t('draft_muac')}: ${f.muac_cm} cm`);
-    if (f.birth_weight_kg) lines.push(`${extraText('birth_weight')}: ${f.birth_weight_kg}`);
-    (d.vaccines || []).forEach((v) => lines.push(`${extraText('vac_title')}: ${pick(v)}`));
-    (d.symptoms || []).forEach((s) => lines.push(pick(s)));
-    (f.medicines || []).forEach((m) => lines.push(`${m.name}: ${m.quantity}`));
-    return lines;
+    const items = [{ text: d.is_new ? `${d.name} · ${t('draft_new')}` : d.name }];
+    const add = (text, drop) => items.push({ text, drop });
+    if (f.pregnancy_months) add(`${t('draft_pregnant')}: ${f.pregnancy_months}`, { field: 'pregnancy_months' });
+    if (f.child_age_months) add(`${t('draft_child')}: ${f.child_age_months}`, { field: 'child_age_months' });
+    if (f.systolic) add(`${t('draft_bp')}: ${f.systolic}/${f.diastolic}`, { field: 'bp' });
+    if (f.hemoglobin) add(`${t('draft_hb')}: ${f.hemoglobin}`, { field: 'hemoglobin' });
+    if (f.weight_kg) add(`${t('draft_weight')}: ${f.weight_kg} kg`, { field: 'weight_kg' });
+    if (f.muac_cm) add(`${t('draft_muac')}: ${f.muac_cm} cm`, { field: 'muac_cm' });
+    if (f.birth_weight_kg) add(`${extraText('birth_weight')}: ${f.birth_weight_kg}`, { field: 'birth_weight_kg' });
+    (d.vaccines || []).forEach((v, i) => add(`${extraText('vac_title')}: ${pick(v)}`, { field: 'vaccine', value: (f.vaccines_given || [])[i] }));
+    (d.symptoms || []).forEach((s, i) => add(pick(s), { field: 'symptom', value: (f.symptoms || [])[i] }));
+    (f.medicines || []).forEach((m) => add(`${m.name}: ${m.quantity}`, { field: 'medicine', value: m.name }));
+    return items;
+  };
+  const personItems = (d) => {
+    const f = d.fields || {};
+    const given = f.kind === 'pregnant' ? f.pregnancy_months : f.child_age_months;
+    const items = [{ text: f.name }];
+    if (given != null) items.push({ text: `${t(f.kind === 'pregnant' ? 'draft_months' : 'draft_child_age')}: ${given}` });
+    items.push(f.address ? { text: `${t('draft_address')}: ${f.address}`, drop: { field: 'address' } }
+                         : { text: `${t('draft_address')}: ${t('draft_not_recorded')}` });
+    return items;
   };
 
   const renderDraft = (d) => {
@@ -330,12 +367,12 @@ function createSession() {
     let disabled = false;
     let action = null;   // async () => [[chipText, ok], ...]
     let chooseReason = null;
+    let monthsField = null, riskEl = null, reasonsEl = null;
 
     if (d.kind === 'new_person') {
       const f = d.fields || {};
       const isPreg = f.kind === 'pregnant';
       const given = isPreg ? f.pregnancy_months : f.child_age_months;
-      let monthsField = null;
       lines = [f.name, `${t('draft_address')}: ${f.address || t('draft_not_recorded')}`];
       if (given != null) lines.splice(1, 0, `${t(isPreg ? 'draft_months' : 'draft_child_age')}: ${given}`);
       else {
@@ -440,9 +477,10 @@ function createSession() {
       };
     } else {
       // visit: the risk check and reasons are shown, and the server re-runs them on Save.
-      lines = visitLines(d);
-      extras.push(el('span', `live-risk ${d.risk}`, t(RISK_KEYS[d.risk] || 'draft_risk_none')));
+      riskEl = el('span', `live-risk ${d.risk}`, t(RISK_KEYS[d.risk] || 'draft_risk_none'));
+      extras.push(riskEl);
       const reasons = el('ul', 'live-draft-reasons');
+      reasonsEl = reasons;
       (d.reasons || []).forEach((r) => reasons.appendChild(el('li', null, pick(r))));
       extras.push(reasons);
       action = async () => {
@@ -461,8 +499,10 @@ function createSession() {
       };
     }
 
-    lines.forEach((ln) => { if (ln) body.appendChild(el('li', null, ln)); });
-    card.append(body, ...extras);
+    const editable = d.kind === 'visit' || d.kind === 'new_person';
+    const editNote = el('div', 'live-draft-note', t('draft_edited_note'));
+    editNote.hidden = true;
+    card.append(body, ...extras, editNote);
 
     const discard = button('btn ghost small', t('draft_discard'), () => { card.remove(); chip(t('draft_discarded')); });
     const risky = d.kind === 'removal' || d.kind === 'archive' || (d.kind === 'vaccine' && d.action === 'undo');
@@ -480,13 +520,127 @@ function createSession() {
       }
     });
     primary.disabled = disabled;
+
+    // ---- editing: the x on a line, the add row, and the voice all go through applyEdit
+    const items = () => (d.kind === 'visit' ? visitItems(d) : d.kind === 'new_person' ? personItems(d) : lines.filter(Boolean).map((text) => ({ text })));
+    let applyEdit = null;
+    const paintBody = () => {
+      body.replaceChildren();
+      items().forEach((it) => {
+        const li = el('li', null, it.text);
+        if (editable && it.drop) {
+          const x = button('live-line-x', '\u00d7', () => applyEdit('remove', it.drop.field, it.drop.value));
+          x.setAttribute('aria-label', t('draft_remove_line'));
+          li.append(x);
+        }
+        body.appendChild(li);
+      });
+      if (d.edited) { if (riskEl) riskEl.hidden = true; if (reasonsEl) reasonsEl.hidden = true; editNote.hidden = false; }
+      if (d.kind === 'visit') primary.disabled = !visitHasData(d.fields);
+      refreshDock();
+    };
+    if (editable) {
+      applyEdit = (op, field, value, extra = {}) => {
+        const f = d.fields;
+        const done = () => { d.edited = true; paintBody(); return { ok: true, card: items().map((i) => i.text).join('; ') }; };
+        if (d.kind === 'new_person') {
+          const monthsKey = f.kind === 'pregnant' ? 'pregnancy_months' : 'child_age_months';
+          if (op === 'remove') {
+            if (field !== 'address') return { error: 'only the address can be removed from this card; to change the months, say the new number' };
+            f.address = ''; return done();
+          }
+          if (field === 'name' || field === 'address') {
+            const text = String(value ?? '').trim().slice(0, 80);
+            if (field === 'name' && !text) return { error: 'a name is needed' };
+            f[field] = text; return done();
+          }
+          if (field === monthsKey) {
+            const v = inRange(field, value);
+            if (v == null) return { error: 'that number is out of range' };
+            f[monthsKey] = v;
+            if (monthsField) { monthsField.wrap.remove(); monthsField = null; }
+            return done();
+          }
+          return { error: 'that field is not on this card' };
+        }
+        if (op === 'remove') {
+          if (field === 'bp') { if (f.systolic == null) return { error: 'blood pressure is not on the card' }; delete f.systolic; delete f.diastolic; return done(); }
+          if (RANGES[field]) { if (f[field] == null) return { error: 'that is not on the card' }; delete f[field]; return done(); }
+          const group = { symptom: ['symptoms', 'symptoms'], vaccine: ['vaccines_given', 'vaccines'], medicine: ['medicines', null] }[field];
+          if (!group) return { error: 'that field is not on this card' };
+          const [fk, dk] = group;
+          if (!(f[fk] || []).length) return { error: 'that is not on the card' };
+          if (value == null || value === '') { delete f[fk]; if (dk) d[dk] = []; return done(); }
+          if (field === 'medicine') {
+            const keep = f.medicines.filter((m) => m.name.toLowerCase() !== String(value).toLowerCase());
+            if (keep.length === f.medicines.length) return { error: 'that medicine is not on the card' };
+            if (keep.length) f.medicines = keep; else delete f.medicines;
+            return done();
+          }
+          const i = f[fk].indexOf(value);
+          if (i < 0) return { error: 'that is not on the card' };
+          f[fk].splice(i, 1); d[dk].splice(i, 1);
+          if (!f[fk].length) delete f[fk];
+          return done();
+        }
+        if (field === 'bp') {
+          const m = /^\s*(\d{2,3})\s*[\/-]\s*(\d{2,3})\s*$/.exec(String(value));
+          const sys = m && inRange('systolic', m[1]), dia = m && inRange('diastolic', m[2]);
+          if (sys == null || dia == null) return { error: 'blood pressure should look like 120/80' };
+          f.systolic = sys; f.diastolic = dia; return done();
+        }
+        if (RANGES[field]) {
+          const v = inRange(field, value);
+          if (v == null) return { error: 'that number is out of range' };
+          f[field] = v; return done();
+        }
+        if (field === 'symptom') {
+          f.symptoms ||= []; d.symptoms ||= [];
+          if (!f.symptoms.includes(value)) { f.symptoms.push(value); d.symptoms.push(extra.label || { en: value }); }
+          return done();
+        }
+        if (field === 'vaccine') {
+          f.vaccines_given ||= []; d.vaccines ||= [];
+          if (!f.vaccines_given.includes(value)) { f.vaccines_given.push(value); d.vaccines.push(extra.label || { en: value }); }
+          return done();
+        }
+        if (field === 'medicine') {
+          const q = parseInt(extra.quantity, 10);
+          if (!Number.isFinite(q) || q < 0 || q > 500) return { error: 'a medicine needs a quantity from 0 to 500' };
+          f.medicines = (f.medicines || []).filter((m) => m.name.toLowerCase() !== String(value).toLowerCase());
+          f.medicines.push({ name: String(value).slice(0, 80), quantity: q });
+          return done();
+        }
+        return { error: 'that field is not on this card' };
+      };
+      // A row for adding a field by hand: pick the field, type the value.
+      const options = d.kind === 'visit'
+        ? [['hemoglobin', t('draft_hb')], ['weight_kg', t('draft_weight')], ['muac_cm', t('draft_muac')], ['bp', t('draft_bp')]]
+        : [['address', t('draft_address')], ['name', t('draft_name')]];
+      const addRow = el('div', 'live-addrow');
+      const sel = document.createElement('select');
+      sel.setAttribute('aria-label', t('draft_add_field'));
+      options.forEach(([k, label]) => { const o = document.createElement('option'); o.value = k; o.textContent = label; sel.appendChild(o); });
+      const inp = document.createElement('input');
+      inp.type = 'text'; inp.inputMode = d.kind === 'visit' ? 'decimal' : 'text'; inp.setAttribute('aria-label', t('draft_value'));
+      const problem = el('span', 'live-draft-note');
+      problem.hidden = true;
+      addRow.append(sel, inp, button('btn ghost small', t('draft_add_field'), () => {
+        const r = applyEdit('set', sel.value, inp.value);
+        problem.hidden = !r.error;
+        if (r.error) problem.textContent = t('draft_bad_value'); else inp.value = '';
+      }), problem);
+      card.append(addRow);
+    }
     actions.append(discard, primary);
     card.append(actions);
-    thread.appendChild(card);
+    paintBody();
+    floatHost().appendChild(card);
     scroll();
     // What the worker can do by voice with this card. Risky ones need her clear yes, passed on as `confirmed`.
     cards.push({
-      card, kind: d.kind, name: d.name, risky, summary: lines.filter(Boolean).join('; '),
+      card, kind: d.kind, name: d.name, risky, get summary() { return items().map((i) => i.text).join('; '); },
+      edit: applyEdit,
       discard: () => { discard.onclick(); },
       approve: async ({ reason, confirmed } = {}) => {
         if (risky && !confirmed) return { error: 'ask her to say yes to this exact card, then call again with confirmed=true' };
@@ -600,6 +754,6 @@ function createSession() {
   return {
     thread, toggle, attach, stop, scrollDown: scroll,
     info: () => { cards = cards.filter((c) => c.card.isConnected); return { active, state: uiState, line: lastLine, cards: cards.length, views: views.size }; },
-    reset: () => { active = false; release(); thread.replaceChildren(); cards = []; lastLine = ''; show('idle'); },
+    reset: () => { active = false; release(); thread.replaceChildren(); floatHost().replaceChildren(); cards = []; lastLine = ''; show('idle'); },
   };
 }

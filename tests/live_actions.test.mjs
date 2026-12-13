@@ -63,7 +63,7 @@ const answer = (id) => ws.sent.filter((x) => x.type === 'action_result' && x.id 
 
 // a card arrives, and the add-person button has the right label
 await say({ type: 'draft', draft: { kind: 'new_person', name: 'Anguri Yadav', similar: [], fields: { name: 'Anguri Yadav', kind: 'pregnant', pregnancy_months: 5, address: null } } });
-const primary = () => [...m1.querySelectorAll('.live-draft-actions button')].pop();
+const primary = () => [...document.querySelectorAll('.live-draft-actions button')].pop();
 assert.equal(primary().textContent, 'Add person');
 
 await say({ type: 'action', id: 'a1', name: 'current_screen', args: {} });
@@ -88,7 +88,7 @@ await say({ type: 'action', id: 'a6', name: 'approve', args: {} });
 assert.deepEqual(answer('a6'), { ok: true, saved: true });
 assert.equal(calls.at(-1).path, '/api/beneficiaries');
 assert.equal(calls.at(-1).body.name, 'Anguri Yadav');
-assert.equal(m1.querySelectorAll('.live-draft').length, 0, 'the card is gone once saved');
+assert.equal(document.querySelectorAll('.live-draft').length, 0, 'the card is gone once saved');
 await say({ type: 'action', id: 'a7', name: 'approve', args: {} });
 assert.ok(answer('a7').error, 'nothing to approve when no card is waiting');
 
@@ -96,7 +96,7 @@ assert.ok(answer('a7').error, 'nothing to approve when no card is waiting');
 await say({ type: 'draft', draft: { kind: 'archive', beneficiary_id: 'b_rekha', name: 'Rekha', village: 'Rampur', visits: 3, open_alerts: 1 } });
 await say({ type: 'action', id: 'a8', name: 'approve', args: {} });
 assert.match(answer('a8').error, /confirmed=true/);
-assert.equal(m1.querySelectorAll('.live-draft').length, 1, 'still waiting');
+assert.equal(document.querySelectorAll('.live-draft').length, 1, 'still waiting');
 await say({ type: 'action', id: 'a9', name: 'approve', args: { confirmed: true } });
 assert.equal(answer('a9').ok, true);
 assert.equal(calls.at(-1).path, '/api/beneficiaries/b_rekha/archive');
@@ -114,7 +114,7 @@ assert.deepEqual(calls.at(-1).body.reason, 'duplicate');
 await say({ type: 'draft', draft: { kind: 'new_person', name: 'Test', similar: [], fields: { name: 'Test', kind: 'child', child_age_months: 4, address: null } } });
 await say({ type: 'action', id: 'a12', name: 'discard', args: {} });
 assert.equal(answer('a12').discarded, true);
-assert.equal(m1.querySelectorAll('.live-draft').length, 0);
+assert.equal(document.querySelectorAll('.live-draft').length, 0);
 
 // leaving the screen keeps the session and shows the dock; coming back brings the same thread
 await say({ type: 'transcript', role: 'assistant', text: 'Three women are due today.' });

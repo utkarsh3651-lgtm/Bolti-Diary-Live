@@ -628,3 +628,13 @@ details summary { cursor: pointer; font-size: 14px; color: var(--ink-2); font-we
 /* The dock line wraps to three lines instead of ending in dots; tapping it opens the whole conversation */
 .dock-bar { border-radius: 26px; }
 .dock-line { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-height: 1.3; padding: 6px 0; text-overflow: clip; }
+
+/* Cards float above every screen, just over the dock and the nav */
+.bolti-cards { position: fixed; z-index: 36; left: 50%; transform: translateX(-50%); width: min(480px, 100%); box-sizing: border-box; padding: 0 10px;
+  bottom: calc(var(--nav-h) + env(safe-area-inset-bottom) + var(--dock-h, 0px) + 14px); max-height: 58dvh; overflow-y: auto; display: grid; gap: 10px; }
+.bolti-cards:empty { display: none; }
+.bolti-cards .live-draft { border: 1px solid var(--rule); box-shadow: 0 14px 34px -10px rgba(0, 0, 0, .45); }
+.live-line-x { border: 0; background: transparent; color: var(--bad); font: inherit; font-size: 22px; line-height: 1; min-width: 44px; min-height: 44px; margin: -12px 0 -12px 4px; cursor: pointer; }
+.live-addrow { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.live-addrow select, .live-addrow input { min-height: 44px; font: inherit; border: 1px solid var(--rule); border-radius: 10px; padding: 0 10px; background: #fff; }
+.live-addrow input { flex: 1; min-width: 90px; }
