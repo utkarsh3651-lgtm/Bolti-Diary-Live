@@ -26,6 +26,7 @@ import json
 import logging
 import os
 import time
+import uuid
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -74,7 +75,16 @@ MODE_RULES = {
               "If two people could match a name, ask which one before you call anything. "
               "Each proposal appears as a card, and she taps Save or Remove. Never say anything is saved or removed until she has tapped. "
               "If a card lists similar names, ask her whether it is the same woman before she saves. "
-              "You never remove a record yourself, and you never change a record without a proposal card.",
+              "You never remove a record yourself, and you never change a record without a proposal card. "
+              "CONTROLS. You can drive the app for her: go_to and open_person move between screens, go_back goes back, "
+              "read_screen reads what is shown, set_language changes the app language. "
+              "When she says this, her or him, or does not name a person, call current_screen first and use the person it shows. "
+              "After a card appears, read it back in one short sentence and ask if she wants to save it. "
+              "If she says yes, save or haan, call approve_card. If she says no or cancel, call discard_card. "
+              "For a removal, ask why (mistake, duplicate or wrong woman) and pass it as reason. "
+              "For removing a visit, taking a person off her list or undoing a vaccine, ask her to say yes to confirm, and pass "
+              "confirmed=true only after she has. Never call approve_card unless a card is waiting and she has clearly said yes "
+              "in this turn. Say a record is saved only after approve_card says it was saved.",
 }
 
 # ------------------------------------------------------------------ tool registry
@@ -85,12 +95,14 @@ WRITE_ONLY = (RECORD_MODE,)
 _TOOLS: dict[str, dict] = {}
 
 
-def tool(name: str, description: str, properties: dict | None = None, required: tuple = (), modes: tuple = READ_ONLY):
+def tool(name: str, description: str, properties: dict | None = None, required: tuple = (), modes: tuple = READ_ONLY,
+         client: str | None = None):
     """Register a tool. The declaration Gemini sees is built from the same arguments."""
     def wrap(fn):
         _TOOLS[name] = {
             "fn": fn,
             "modes": tuple(modes),
+            "client": client,  # name of the action the browser runs once the server has checked the arguments
             "decl": {"name": name, "description": description,
                      "parameters": {"type": "OBJECT", "properties": properties or {}, "required": list(required)}},
         }
@@ -287,7 +299,7 @@ def _propose(worker_id: str, args: dict) -> dict:
         "symptoms": [codes.get(s, codes["other"]) for s in symptoms],
         "vaccines": [dose_names[v] for v in fields.get("vaccines_given", [])],
     }
-    return {"draft": draft, "status": "shown to the worker; not saved until she taps Save"}
+    return {"draft": draft, "status": "shown to the worker; not saved until she confirms; read it back in one short sentence and ask if she wants to save"}
 
 
 def _checked_number(args: dict, key: str) -> tuple[float | None, str | None]:
@@ -333,7 +345,7 @@ def _propose_person(worker_id: str, args: dict) -> dict:
               "pregnancy_months": months if kind == "pregnant" else None,
               "child_age_months": age if kind == "child" else None}
     draft = {"kind": "new_person", "fields": fields, "name": name, "similar": _similar_rows(worker_id, name)}
-    return {"draft": draft, "status": "shown to the worker; not saved until she taps Save"}
+    return {"draft": draft, "status": "shown to the worker; not saved until she confirms; read it back in one short sentence and ask if she wants to save"}
 
 
 @tool("propose_change", "Propose a new name, address, or month count for a person's record. The worker sees the old and "
@@ -365,7 +377,7 @@ def _propose_change(worker_id: str, args: dict) -> dict:
             return {"error": "the record already says that"}
         draft = {"kind": "change", "beneficiary_id": b["id"], "name": b["name"],
                  "changes": {field: {"old": old, "new": new}}}
-        return {"draft": draft, "status": "shown to the worker; not changed until she taps Save"}
+        return {"draft": draft, "status": "shown to the worker; not changed until she confirms; read it back in one short sentence and ask"}
     if field not in store.EDITABLE:
         return {"error": "field must be address, name, pregnancy_months or child_age_months"}
     value = _str(args.get("value"), store.EDITABLE[field])
@@ -375,7 +387,7 @@ def _propose_change(worker_id: str, args: dict) -> dict:
         return {"error": "the record already says that"}
     draft = {"kind": "change", "beneficiary_id": b["id"], "name": b["name"],
              "changes": {field: {"old": b.get(field), "new": value}}}
-    return {"draft": draft, "status": "shown to the worker; not changed until she taps Save"}
+    return {"draft": draft, "status": "shown to the worker; not changed until she confirms; read it back in one short sentence and ask"}
 
 
 @tool("propose_removal", "Propose removing one visit from the registers. Boliye never removes a visit by itself: the worker "
@@ -402,7 +414,7 @@ def _propose_removal(worker_id: str, args: dict) -> dict:
              "date": v["created_at"][:10],
              "bp": f"{f['systolic']}/{f['diastolic']}" if f.get("systolic") and f.get("diastolic") else None,
              "risk": (v.get("risk") or {}).get("level")}
-    return {"draft": draft, "status": "shown to the worker; not removed until she taps Remove"}
+    return {"draft": draft, "status": "shown to the worker; not removed until she confirms; read it back and ask her to say yes"}
 
 
 @tool("propose_vaccine", "Propose marking one vaccine dose as given to a child, or undoing one that was entered by mistake. "
@@ -437,7 +449,7 @@ def _propose_vaccine(worker_id: str, args: dict) -> dict:
     dose = next(d["name"] for d in childcare.DOSES if d["code"] == code)
     draft = {"kind": "vaccine", "beneficiary_id": b["id"], "name": b["name"], "code": code, "dose": dose,
              "action": action, "given_on": day}
-    return {"draft": draft, "status": "shown to the worker; not saved until she taps Save"}
+    return {"draft": draft, "status": "shown to the worker; not saved until she confirms; read it back in one short sentence and ask if she wants to save"}
 
 
 @tool("propose_archive", "Propose taking a woman or child off the worker's list. This only hides her and can be undone; nothing "
@@ -454,7 +466,73 @@ def _propose_archive(worker_id: str, args: dict) -> dict:
     foot = store.person_footprint(worker_id, b["id"]) or {"visits": 0, "open_alerts": 0}
     draft = {"kind": "archive", "beneficiary_id": b["id"], "name": b["name"], "person_kind": b["kind"],
              "village": b.get("village"), **foot}
-    return {"draft": draft, "status": "shown to the worker; not hidden until she taps the button"}
+    return {"draft": draft, "status": "shown to the worker; not hidden until she confirms; read it back and ask her to say yes"}
+
+
+SCREENS = {"home": "#/home", "speak": "#/record", "referrals": "#/alerts", "registers": "#/registers", "ask": "#/ask"}
+APP_LANGS = ["en", "hi", "mr", "bn", "te"]
+APPROVAL_REASONS = ["mistake", "duplicate", "wrong_woman"]
+
+
+@tool("current_screen", "What the worker is looking at: the screen, the person whose page is open, and any card waiting for "
+      "her answer. Call this when she says this, her or him, or does not name a person.", client="current_screen")
+def _current_screen(worker_id: str, args: dict) -> dict:
+    return {}
+
+
+@tool("go_to", "Open one of the app's screens for the worker.", {
+    "screen": {"type": "STRING", "enum": list(SCREENS)}}, ("screen",), client="navigate")
+def _go_to(worker_id: str, args: dict) -> dict:
+    screen = args.get("screen")
+    if screen not in SCREENS:
+        return {"error": "unknown screen", "screens": list(SCREENS)}
+    return {"route": SCREENS[screen], "screen": screen}
+
+
+@tool("open_person", "Open one woman's or child's page.", {
+    "name": {"type": "STRING", "description": "The person, as the worker said it"}}, ("name",), client="navigate")
+def _open_person(worker_id: str, args: dict) -> dict:
+    query = _str(args.get("name"))
+    b = store.find_beneficiary(worker_id, query, query) if query else None
+    if not b:
+        return {"error": "no one with that name is on the list"}
+    return {"route": f"#/b/{b['id']}", "name": b["name"]}
+
+
+@tool("go_back", "Go back to the previous screen.", client="back")
+def _go_back(worker_id: str, args: dict) -> dict:
+    return {}
+
+
+@tool("read_screen", "Get the text on the current screen so it can be read aloud.", client="read")
+def _read_screen(worker_id: str, args: dict) -> dict:
+    return {}
+
+
+@tool("set_language", "Change the app's language.", {
+    "language": {"type": "STRING", "enum": APP_LANGS}}, ("language",), client="language")
+def _set_language(worker_id: str, args: dict) -> dict:
+    if args.get("language") not in APP_LANGS:
+        return {"error": "unsupported language", "languages": APP_LANGS}
+    return {"language": args["language"]}
+
+
+@tool("approve_card", "Tap Save on the card that is waiting, after the worker has clearly said yes. For removing a visit, pass "
+      "the reason. For removing a visit, taking a person off her list or undoing a vaccine, pass confirmed=true only after "
+      "she has said yes to that exact card.", {
+          "reason": {"type": "STRING", "enum": APPROVAL_REASONS, "description": "Only for removing a visit"},
+          "confirmed": {"type": "BOOLEAN", "description": "True only after a clear spoken yes to a removal, archive or undo"},
+      }, modes=WRITE_ONLY, client="approve")
+def _approve_card(worker_id: str, args: dict) -> dict:
+    reason = args.get("reason")
+    if reason is not None and reason not in APPROVAL_REASONS:
+        return {"error": "reason must be mistake, duplicate or wrong_woman"}
+    return {"reason": reason, "confirmed": bool(args.get("confirmed"))}
+
+
+@tool("discard_card", "Dismiss the card that is waiting, when the worker says no or cancel.", modes=WRITE_ONLY, client="discard")
+def _discard_card(worker_id: str, args: dict) -> dict:
+    return {}
 
 
 TOOL_DECLARATIONS = [entry["decl"] for entry in _TOOLS.values()]
@@ -503,6 +581,37 @@ async def _all_turns(session):
             yield resp
 
 
+ACTION_TIMEOUT_S = 6.0
+MAX_ACTION_TEXT = 1500
+
+
+def _trim(value):
+    if isinstance(value, str):
+        return value[:MAX_ACTION_TEXT]
+    if isinstance(value, dict):
+        return {k: _trim(v) for k, v in list(value.items())[:20]}
+    if isinstance(value, list):
+        return [_trim(v) for v in value[:20]]
+    return value
+
+
+async def _ask_browser(ws, pending: dict, action: str, payload: dict) -> dict:
+    """Send one action to the worker's browser and wait for its answer. Never raises."""
+    aid = uuid.uuid4().hex[:12]
+    fut = asyncio.get_running_loop().create_future()
+    pending[aid] = fut
+    try:
+        await ws.send_json({"type": "action", "id": aid, "name": action, "args": payload})
+        res = await asyncio.wait_for(fut, ACTION_TIMEOUT_S)
+    except asyncio.TimeoutError:
+        return {"error": "the screen did not answer"}
+    except Exception:
+        return {"error": "the screen could not be reached"}
+    finally:
+        pending.pop(aid, None)
+    return _trim(res) if isinstance(res, dict) else {"error": "the screen sent a bad answer"}
+
+
 async def relay(ws: WebSocket, worker_id: str, mode: str = ASK_MODE) -> None:
     from google import genai
     from google.genai import types
@@ -518,6 +627,7 @@ async def relay(ws: WebSocket, worker_id: str, mode: str = ASK_MODE) -> None:
         output_audio_transcription=types.AudioTranscriptionConfig(),
     )
     tool_tasks: set[asyncio.Task] = set()
+    pending_actions: dict[str, asyncio.Future] = {}
     try:
         async with client.aio.live.connect(model=LIVE_MODEL, config=config) as session:
             await ws.send_json({"type": "ready"})
@@ -528,6 +638,10 @@ async def relay(ws: WebSocket, worker_id: str, mode: str = ASK_MODE) -> None:
                     if msg.get("type") == "audio":
                         await session.send_realtime_input(
                             audio=types.Blob(data=base64.b64decode(msg["data"]), mime_type="audio/pcm;rate=16000"))
+                    elif msg.get("type") == "action_result":
+                        fut = pending_actions.get(msg.get("id"))
+                        if fut and not fut.done():
+                            fut.set_result(msg.get("result") if isinstance(msg.get("result"), dict) else {})
                     elif msg.get("type") == "end":
                         return
 
@@ -543,6 +657,11 @@ async def relay(ws: WebSocket, worker_id: str, mode: str = ASK_MODE) -> None:
                                 asyncio.to_thread(run_tool, fc.name, args, worker_id, mode), TOOL_TIMEOUT_S)
                         except asyncio.TimeoutError:
                             result, ok, ms = {"error": "timeout"}, False, int(TOOL_TIMEOUT_S * 1000)
+                        client_action = (_TOOLS.get(fc.name) or {}).get("client")
+                        if ok and client_action:
+                            payload = {**args, **{k: v for k, v in result.items() if k != "as_of"}}
+                            result = await _ask_browser(ws, pending_actions, client_action, payload)
+                            ok = "error" not in result
                     responses.append(types.FunctionResponse(id=fc.id, name=fc.name, response=result))
                     if ok and "draft" in result:
                         await ws.send_json({"type": "draft", "draft": result["draft"]})

@@ -21,33 +21,65 @@ const button = (cls, label, onClick) => { const b = el('button', cls, label); b.
 const ICON_MIC = '<svg viewBox="0 0 24 24" width="40" height="40" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>';
 const ICON_STOP = '<svg viewBox="0 0 24 24" width="36" height="36" fill="currentColor" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>';
 
-export function mountLive(root, { mode = 'ask' } = {}) {
-  root.innerHTML = `
-    <section class="live" data-state="idle">
-      <div class="live-stage">
-        <button type="button" class="live-orb" aria-label="${t('live_tap')}">${ICON_MIC}</button>
-        <p class="live-state" aria-live="polite">${t('live_tap')}</p>
-      </div>
-      <div class="live-thread" aria-live="polite"></div>
-      <p class="live-hint hint">${t(mode === 'record' ? 'live_empty_record' : 'live_empty')}</p>
-    </section>`;
-  const section = root.querySelector('.live');
-  const orb = root.querySelector('.live-orb');
-  const stateEl = root.querySelector('.live-state');
-  const thread = root.querySelector('.live-thread');
-  const token = localStorage.getItem('bolti.token');
+const STATE_LABELS = { idle: 'live_tap', connecting: 'live_connecting', listening: 'live_listening', thinking: 'live_thinking', speaking: 'live_speaking' };
+const ICON_MIC_SM = ICON_MIC.replace('width="40" height="40"', 'width="22" height="22"');
+const ICON_STOP_SM = ICON_STOP.replace('width="36" height="36"', 'width="20" height="20"');
 
+// One Bolti session for the whole app. Screens attach to it and detach again; the conversation, the cards and the
+// microphone stay on while the worker moves around. When no screen shows it, the dock (mountDock) does.
+let S = null;
+let hooks = { screen: () => ({}), navigate: () => {}, setLanguage: () => {}, screenText: () => '' };
+const views = new Set();
+let dock = null;
+const refreshDock = () => { if (dock) dock.refresh(); };
+
+/** The app gives Bolti what it needs to drive it: what is on screen, how to move, how to change language. */
+export function initLive(h) { hooks = { ...hooks, ...h }; }
+export function mountLive(root, opts = {}) { S ||= createSession(); S.attach(root, opts); return S; }
+/** Sign-out: stop listening and forget the conversation, so the next worker starts clean. */
+export function stopBolti() { if (S) S.reset(); }
+
+export function mountDock(host) {
+  host.innerHTML = '<div class="dock-bar"><button type="button" class="dock-orb"></button><button type="button" class="dock-line"></button></div><div class="dock-panel" hidden></div>';
+  const orb = host.querySelector('.dock-orb'), line = host.querySelector('.dock-line'), panel = host.querySelector('.dock-panel');
+  let open = false;
+  const setOpen = (v) => {
+    open = v; panel.hidden = !v; host.classList.toggle('open', v);
+    if (v && S) { panel.append(S.thread); S.scrollDown(); }
+  };
+  orb.onclick = () => { if (S) S.toggle(); };
+  line.onclick = () => setOpen(!open);
+  dock = {
+    refresh() {
+      const i = S ? S.info() : null;
+      const visible = !!i && i.views === 0 && !!localStorage.getItem('bolti.token') && (i.active || i.cards > 0);
+      host.hidden = !visible;
+      if (!visible) { if (open) setOpen(false); return; }
+      host.dataset.state = i.state;
+      orb.innerHTML = i.state === 'idle' ? ICON_MIC_SM : ICON_STOP_SM;
+      orb.setAttribute('aria-label', t(i.state === 'idle' ? 'live_tap' : 'live_stop'));
+      line.textContent = i.cards ? t('dock_card_waiting') : (i.line || t(i.state === 'listening' ? 'dock_listening' : STATE_LABELS[i.state]));
+      if (i.cards && !open) setOpen(true);
+    },
+  };
+  dock.refresh();
+}
+
+function createSession() {
+  const mode = 'record';
+  const thread = el('div', 'live-thread');
+  thread.setAttribute('aria-live', 'polite');
   let active = false, ws = null, stream = null, micCtx = null, proc = null, playCtx = null;
   let playhead = 0, sources = [], speaking = false, current = null;
+  let lastLine = '', retries = 0, uiState = 'idle', cards = [];
 
-  const show = (state) => {
-    const labels = { idle: 'live_tap', connecting: 'live_connecting', listening: 'live_listening',
-                     thinking: 'live_thinking', speaking: 'live_speaking' };
-    section.dataset.state = state;
-    stateEl.textContent = t(labels[state] || 'live_tap');
-    orb.innerHTML = state === 'idle' ? ICON_MIC : ICON_STOP;
-    orb.setAttribute('aria-label', state === 'idle' ? t('live_tap') : t('live_stop'));
+  const paint = (v) => {
+    v.section.dataset.state = uiState;
+    v.stateEl.textContent = t(STATE_LABELS[uiState] || 'live_tap');
+    v.orb.innerHTML = uiState === 'idle' ? ICON_MIC : ICON_STOP;
+    v.orb.setAttribute('aria-label', uiState === 'idle' ? t('live_tap') : t('live_stop'));
   };
+  const show = (state) => { uiState = state; views.forEach(paint); refreshDock(); };
 
   const scroll = () => { thread.scrollTop = thread.scrollHeight; };
   const bubble = (role, text) => {
@@ -68,6 +100,7 @@ export function mountLive(root, { mode = 'ask' } = {}) {
     }
     thread.appendChild(c);
     scroll();
+    refreshDock();
   };
   const numberField = (labelKey, min, max, step) => {
     const wrap = el('label', 'live-num');
@@ -82,6 +115,7 @@ export function mountLive(root, { mode = 'ask' } = {}) {
   const addTranscript = (role, text) => {
     if (!current || current.role !== role) current = { role, el: bubble(role, '') };
     current.el.textContent += text;
+    if (role !== 'user') { lastLine = current.el.textContent; refreshDock(); }
     scroll();
   };
   const endTurn = () => { current = null; };
@@ -126,10 +160,36 @@ export function mountLive(root, { mode = 'ask' } = {}) {
     if (!speaking) { speaking = true; show('speaking'); }
   };
 
+  // ---- voice actions. The server has already checked the arguments; the browser carries them out and answers.
+  const pendingCard = () => { cards = cards.filter((c) => c.card.isConnected); return cards[cards.length - 1] || null; };
+  const ROUTE_OK = /^#\/(home|record|alerts|registers|ask|b\/[\w-]+)$/;
+  const actions = {
+    current_screen: () => {
+      const c = pendingCard();
+      return { ...hooks.screen(), pending_card: c ? { kind: c.kind, name: c.name, summary: c.summary, needs_clear_yes: c.risky } : null };
+    },
+    navigate: ({ route }) => {
+      if (!ROUTE_OK.test(route || '')) return { error: 'that screen is not available' };
+      hooks.navigate(route);
+      return { ok: true, opened: route };
+    },
+    back: () => { history.back(); return { ok: true }; },
+    read: () => ({ text: hooks.screenText() }),
+    language: ({ language }) => { hooks.setLanguage(language); return { ok: true, language }; },
+    approve: (a) => { const c = pendingCard(); return c ? c.approve(a) : { error: 'no card is waiting' }; },
+    discard: () => { const c = pendingCard(); if (!c) return { error: 'no card is waiting' }; c.discard(); return { ok: true, discarded: true }; },
+  };
+  const runAction = async (m) => {
+    let result;
+    try { result = await (actions[m.name] ? actions[m.name](m.args || {}) : { error: 'unknown action' }); }
+    catch { result = { error: 'the action failed' }; }
+    if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'action_result', id: m.id, result }));
+  };
+
   const onMessage = (e) => {
     const m = JSON.parse(e.data);
     switch (m.type) {
-      case 'ready': show('listening'); break;
+      case 'ready': retries = 0; show('listening'); break;
       case 'audio': playPcm16(fromBase64(m.data)); break;
       case 'transcript': addTranscript(m.role === 'user' ? 'user' : 'assistant', m.text); break;
       case 'tool':
@@ -149,6 +209,7 @@ export function mountLive(root, { mode = 'ask' } = {}) {
         show('listening');
         break;
       case 'draft': renderDraft(m.draft); break;
+      case 'action': runAction(m); break;
       case 'turn_complete': endTurn(); break;
       case 'error': chip(m.message, false); stop(); break;
     }
@@ -181,6 +242,7 @@ export function mountLive(root, { mode = 'ask' } = {}) {
     let label = t('draft_save');
     let disabled = false;
     let action = null;   // async () => [[chipText, ok], ...]
+    let chooseReason = null;
 
     if (d.kind === 'new_person') {
       const f = d.fields || {};
@@ -243,6 +305,7 @@ export function mountLive(root, { mode = 'ask' } = {}) {
       });
       reasonButtons.forEach((b) => pick_.appendChild(b));
       extras.push(pick_);
+      chooseReason = (code) => { const k = REASONS.findIndex(([c]) => c === code); if (k < 0) return false; reasonButtons[k].click(); return true; };
       label = t('draft_remove_btn');
       disabled = true;
       action = async () => {
@@ -334,22 +397,35 @@ export function mountLive(root, { mode = 'ask' } = {}) {
     card.append(actions);
     thread.appendChild(card);
     scroll();
+    // What the worker can do by voice with this card. Risky ones need her clear yes, passed on as `confirmed`.
+    cards.push({
+      card, kind: d.kind, name: d.name, risky, summary: lines.filter(Boolean).join('; '),
+      discard: () => { discard.onclick(); },
+      approve: async ({ reason, confirmed } = {}) => {
+        if (risky && !confirmed) return { error: 'ask her to say yes to this exact card, then call again with confirmed=true' };
+        if (d.kind === 'removal' && !(chooseReason && chooseReason(reason))) return { error: 'ask why: mistake, duplicate or wrong_woman' };
+        if (primary.disabled) return { error: 'this card cannot be saved yet' };
+        await primary.onclick();
+        return card.isConnected ? { error: 'it did not save; the card is still waiting' } : { ok: true, saved: true };
+      },
+    });
+    refreshDock();
   };
 
-  const stop = () => {
-    active = false;
+  // release() lets go of the socket, the microphone and the speaker. stop() also ends the session.
+  const release = () => {
     if (ws) {
-      try { if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'end' })); } catch {}
-      try { ws.close(); } catch {}
-      ws = null;
+      const w = ws; ws = null; w.onclose = null;
+      try { if (w.readyState === WebSocket.OPEN) w.send(JSON.stringify({ type: 'end' })); } catch {}
+      try { w.close(); } catch {}
     }
     if (proc) { try { proc.disconnect(); } catch {} proc = null; }
     if (stream) { stream.getTracks().forEach((tr) => tr.stop()); stream = null; }
     if (micCtx) { try { micCtx.close(); } catch {} micCtx = null; }
     stopPlayback();
     endTurn();
-    show('idle');
   };
+  const stop = () => { active = false; release(); show('idle'); };
 
   const start = async () => {
     active = true;
@@ -357,11 +433,19 @@ export function mountLive(root, { mode = 'ask' } = {}) {
     playCtx ||= new AudioContext();
     await playCtx.resume();
     const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-    ws = new WebSocket(`${proto}://${location.host}/api/live?token=${encodeURIComponent(token)}&mode=${mode}`);
+    ws = new WebSocket(`${proto}://${location.host}/api/live?token=${encodeURIComponent(localStorage.getItem('bolti.token') || '')}&mode=${mode}`);
     ws.onmessage = onMessage;
-    ws.onclose = (e) => {
-      if (!active) return;
-      chip(e.code === 4401 ? t('live_signin') : t('live_closed'), false);
+    ws.onclose = async (e) => {
+      if (!active || e.target !== ws) return;
+      if (e.code === 4401) { chip(t('live_signin'), false); stop(); return; }
+      if (retries < 2) {  // a long session can drop: reconnect quietly, twice, before giving up
+        retries += 1;
+        chip(t('live_reconnecting'));
+        release();
+        try { await start(); } catch { chip(t('live_closed'), false); stop(); }
+        return;
+      }
+      chip(t('live_closed'), false);
       stop();
     };
     await new Promise((resolve, reject) => {
@@ -389,20 +473,46 @@ export function mountLive(root, { mode = 'ask' } = {}) {
     proc.connect(micCtx.destination);
   };
 
-  orb.addEventListener('click', async () => {
+  const toggle = async () => {
     if (active) { stop(); return; }
-    if (!token) { chip(t('live_signin'), false); return; }
+    if (!localStorage.getItem('bolti.token')) { chip(t('live_signin'), false); return; }
     try {
       await start();
     } catch (err) {
       chip(err.name === 'NotAllowedError' ? t('live_mic_denied') : err.message, false);
       stop();
     }
-  });
-
-  // Release the mic and the socket when the worker leaves this screen.
-  const onNav = () => {
-    if (!root.isConnected) { stop(); window.removeEventListener('hashchange', onNav); }
   };
-  window.addEventListener('hashchange', onNav);
+
+  // A screen shows the session: the orb, the state, and the same thread of messages and cards.
+  const attach = (rootEl, { mode: viewMode = 'ask', auto = false } = {}) => {
+    rootEl.innerHTML = `
+      <section class="live" data-state="idle">
+        <div class="live-stage">
+          <button type="button" class="live-orb" aria-label="${t('live_tap')}">${ICON_MIC}</button>
+          <p class="live-state" aria-live="polite">${t('live_tap')}</p>
+        </div>
+        <div class="live-thread-slot"></div>
+        <p class="live-hint hint">${t(viewMode === 'record' ? 'live_empty_record' : 'live_empty')}</p>
+      </section>`;
+    const v = { section: rootEl.querySelector('.live'), orb: rootEl.querySelector('.live-orb'), stateEl: rootEl.querySelector('.live-state') };
+    rootEl.querySelector('.live-thread-slot').replaceWith(thread);
+    v.orb.addEventListener('click', toggle);
+    views.add(v);
+    paint(v);
+    scroll();
+    refreshDock();
+    // Leaving the screen only lets go of the view. The session itself keeps running.
+    const onNav = () => {
+      if (!rootEl.isConnected) { views.delete(v); window.removeEventListener('hashchange', onNav); refreshDock(); }
+    };
+    window.addEventListener('hashchange', onNav);
+    if (auto && !active) toggle();
+  };
+
+  return {
+    thread, toggle, attach, stop, scrollDown: scroll,
+    info: () => { cards = cards.filter((c) => c.card.isConnected); return { active, state: uiState, line: lastLine, cards: cards.length, views: views.size }; },
+    reset: () => { active = false; release(); thread.replaceChildren(); cards = []; lastLine = ''; show('idle'); },
+  };
 }

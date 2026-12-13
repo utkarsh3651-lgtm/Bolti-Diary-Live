@@ -3,7 +3,7 @@ import { LANGS, getLang, medicineName, MEDICINE_NAMES, setLang, t } from './i18n
 import { evaluate, evaluateWithHistory, loadRules, symptomLabel } from './rules.js';
 import { extractLocal } from './extract-local.js';
 import { isListening, listen, pickSttEngine, speak, stopListening, stopSpeaking } from './voice.js';
-import { mountLive } from './live.js';
+import { initLive, mountDock, mountLive, stopBolti } from './live.js';
 import * as extras from './extras.js';
 
 // ------------------------------------------------------------------ helpers
@@ -50,6 +50,7 @@ let renderSeq = 0;
 
 async function render() {
   stopListening(); stopSpeaking();
+  state.focus = null;  // the person whose page is open; the profile and record screens set it
   const [path, qs] = location.hash.replace(/^#\/?/, '').split('?');
   const [name, ...args] = path.split('/');
   const query = Object.fromEntries(new URLSearchParams(qs || ''));
@@ -107,7 +108,7 @@ window.addEventListener('bolti:queue', (e) => { updateNet(); if (e.detail.sent) 
 window.addEventListener('bolti:signed-out', () => signOut());
 
 function signOut() {
-  stopListening(); stopSpeaking();
+  stopListening(); stopSpeaking(); stopBolti();
   state.token = null; state.user = null; persist(); draft.clear();
   closeSheet(); go('login');
 }
@@ -493,6 +494,7 @@ async function viewRecord(bid, query, alive) {
   let forced = null;
   if (bid) { try { const b = await api(`/api/beneficiaries/${bid}`); forced = { id: b.id, name: b.name, current_months: b.current_months, last_visit_at: b.last_visit_at }; } catch {} }
   if (!alive()) return;
+  if (forced) state.focus = { id: forced.id, name: forced.name };
   draft.clear();
   view().innerHTML = `
     <section class="record">
@@ -516,7 +518,10 @@ async function viewRecord(bid, query, alive) {
     </section>`;
   // Speak is always Bolti: she talks, Bolti shows a card, and only a tap saves. There is no separate "check before saving"
   // page any more, and nothing here starts a recording on its own. A visit opened from a profile or a due row lands here too.
-  mountLive($('#boltiMount'), { mode: 'record' });
+  // Tapping Speak starts Bolti; the flag is removed from the address so a reload never starts the microphone by itself.
+  const auto = query?.auto === '1';
+  if (auto) history.replaceState(null, '', `#/record${bid ? '/' + bid : ''}`);
+  mountLive($('#boltiMount'), { mode: 'record', auto });
   return;
   const note = $('#note'), goBtn = $('#goBtn'), example = $('#example');
   if (state.settings.voiceOnly) goBtn.hidden = true;
@@ -1044,6 +1049,7 @@ function bpChart(visits) {
 async function viewProfile(id, query, alive) {
   const b = await api(`/api/beneficiaries/${id}`);
   if (!alive()) return;
+  state.focus = { id: b.id, name: b.name };
   const worker = state.user.role === 'worker';
   view().innerHTML = `
     <section class="profile">
@@ -1216,6 +1222,14 @@ async function viewWorkers(query, alive) {
 async function boot() {
   extras.init({ esc, icon, $, $$, toast, openSheet, closeSheet, render, fmtDate, go, uid, waLink, view });
   setLang(state.lang);
+  // What Bolti can do to the app by voice.
+  initLive({
+    screen: () => ({ screen: document.body.dataset.route || 'login', person: state.focus || null }),
+    navigate: (route) => { if (location.hash === route) render(); else location.hash = route; },
+    setLanguage: (code) => { state.lang = code; setLang(code); localStorage.setItem('bolti.lang.chosen', '1'); persist(); render(); },
+    screenText: () => (view().innerText || '').replace(/\s+/g, ' ').trim().slice(0, 1200),
+  });
+  mountDock($('#boltiDock'));
   $('#langBtn').onclick = openLanguage;
   $('#settingsBtn').onclick = openSettings;
   $('#netChip').onclick = () => { syncQueue(); updateNet(); };

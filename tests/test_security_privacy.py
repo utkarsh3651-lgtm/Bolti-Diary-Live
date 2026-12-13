@@ -75,7 +75,9 @@ def test_audit_trail_is_supervisor_only_and_holds_no_names():
     rows = client.get("/api/audit", headers=sup).json()
     actions = {r["action"] for r in rows}
     assert {"login", "visit_saved"} <= actions
-    assert "Sunita" not in str(rows) and "118" not in str(rows)
+    # "118" as a number, not inside a random id or timestamp (a bare substring check failed about one run in ten)
+    import re
+    assert "Sunita" not in str(rows) and not re.search(r"(?<![\w.])118(?![\w.])", str(rows))
     assert client.get("/api/audit?action=visit_saved", headers=sup).json()[0]["actor"] == "w_asha"
     # a supervisor reading a woman's record leaves a trace
     client.get("/api/beneficiaries/b_sunita", headers=sup)

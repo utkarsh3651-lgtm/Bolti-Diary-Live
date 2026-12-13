@@ -613,3 +613,14 @@ details summary { cursor: pointer; font-size: 14px; color: var(--ink-2); font-we
 .live-num { display: grid; gap: 4px; font-size: 14px; }
 .live-num input { min-height: 44px; padding: 8px 12px; border: 1px solid #d9cdb4; border-radius: 12px; font: inherit; background: #fff; }
 .live-chip-undo { margin-left: 8px; min-height: 36px; padding: 4px 14px; border-radius: 999px; border: 1px solid currentColor; background: transparent; color: inherit; font: inherit; font-weight: 700; cursor: pointer; }
+
+/* Bolti dock: shown on every screen except Speak and Ask while Bolti is listening or a card is waiting */
+.bolti-dock { position: fixed; z-index: 35; left: 50%; transform: translateX(-50%); width: min(480px, 100%); bottom: calc(var(--nav-h) + env(safe-area-inset-bottom) + 8px); padding: 0 10px; }
+.bolti-dock[hidden] { display: none; }
+.dock-bar { display: flex; align-items: center; gap: 10px; background: var(--page); border: 1px solid var(--rule); border-radius: 999px; padding: 6px 14px 6px 6px; box-shadow: 0 8px 24px -10px rgba(0, 0, 0, .35); }
+.dock-orb { flex: none; width: 48px; height: 48px; border-radius: 50%; border: 0; display: grid; place-items: center; color: #fff; cursor: pointer; background: radial-gradient(circle at 35% 30%, #f6d276, #d9822b); }
+.bolti-dock[data-state="listening"] .dock-orb { animation: livePulse 2.4s ease-in-out infinite; }
+.bolti-dock[data-state="speaking"] .dock-orb { box-shadow: 0 0 0 6px rgba(217, 130, 43, .2); }
+.dock-line { flex: 1; min-width: 0; min-height: 44px; border: 0; background: transparent; font: inherit; font-weight: 700; text-align: left; color: inherit; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+.dock-panel { margin-top: 8px; max-height: 46dvh; overflow-y: auto; background: var(--page); border: 1px solid var(--rule); border-radius: 18px; padding: 12px; box-shadow: 0 8px 24px -10px rgba(0, 0, 0, .35); }
+.dock-panel .live-thread { min-height: 0; }
