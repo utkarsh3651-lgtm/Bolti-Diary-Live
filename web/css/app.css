@@ -593,3 +593,18 @@ details summary { cursor: pointer; font-size: 14px; color: var(--ink-2); font-we
 .vil { display: grid; gap: 2px; }
 .audit-list { list-style: none; margin: 6px 0 0; padding: 0; display: grid; gap: 4px; font-size: 13px; }
 .audit-list time { color: var(--ink-3, #5b6478); margin-right: 6px; }
+
+/* ---- v2.1 polish: profile no longer wider than the phone, bigger touch targets, shorter day summary ---- */
+.profile { grid-template-columns: minmax(0, 1fr); }
+.profile-actions { flex-wrap: wrap; }
+.profile-actions .btn { flex: 1 1 auto; }
+.vac { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 10px; row-gap: 0; align-items: center; }
+.vac-name { grid-column: 1; }
+.vac-when { grid-column: 1; margin: 0; font-size: 13px; }
+.vac .btn, .vac .link-btn { grid-column: 2; grid-row: 1 / span 2; margin: 0; }
+.link-btn { min-height: 44px; }
+.top-btn { min-width: 44px; min-height: 44px; }
+.brand, .net { min-height: 44px; display: inline-flex; align-items: center; }
+.briefing-body #briefingText:not(.loading) { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; cursor: pointer; }
+.briefing-body #briefingText.open { -webkit-line-clamp: unset; display: block; }
+:focus-visible { outline: 3px solid #1f4fd8; outline-offset: 2px; }

@@ -128,6 +128,7 @@ function closeSheet() {
   setTimeout(() => { sheet.hidden = true; sheet.innerHTML = ''; }, 200);
 }
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('#sheet').hidden) closeSheet(); });
+window.addEventListener('hashchange', () => { if (!$('#sheet').hidden) closeSheet(); });
 
 function openSettings() {
   const s = state.settings, h = state.health;
@@ -396,6 +397,7 @@ async function viewHome(query, alive) {
     if (!alive()) return;
     briefingText = b.text;
     const el = $('#briefingText'); el.classList.remove('loading'); el.textContent = b.text;
+    el.onclick = () => el.classList.toggle('open'); // long summaries show four lines; tap to read all
   }).catch(() => {
     if (!alive()) return;
     const el = $('#briefingText'); el.classList.remove('loading');
