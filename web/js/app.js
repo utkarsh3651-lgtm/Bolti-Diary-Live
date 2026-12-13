@@ -497,12 +497,12 @@ async function viewRecord(bid, query, alive) {
   view().innerHTML = `
     <section class="record">
       <header class="sub-head">${forced ? `<a class="icon-btn" href="#/home" aria-label="${t('back')}">${icon('arrow-left')}</a>` : ''}<h1>${esc(forced ? t('rec_for', { name: forced.name }) : t('speak_title'))}</h1></header>
-      ${forced ? '' : `<section class="bolti-section" aria-labelledby="boltiTitle">
+      <section class="bolti-section" aria-labelledby="boltiTitle">
         <h2 class="bolti-title" id="boltiTitle">${t('bolti_title')}</h2>
         <p class="hint">${t('bolti_hint')}</p>
         <div id="boltiMount" class="live-mount"></div>
-      </section>`}
-      <div id="legacyRecord" ${forced ? '' : 'hidden'}>
+      </section>
+      <div id="legacyRecord" hidden>
       ${micMarkup()}
       ${state.settings.voiceOnly ? `<p class="voice-hint">${t('voice_hint')}</p><button class="btn ghost small" id="showType" type="button">${icon('keyboard')} ${t('type_instead')}</button>` : ''}
       <div class="note-wrap" id="noteWrap" ${state.settings.voiceOnly ? 'hidden' : ''}>
@@ -514,8 +514,10 @@ async function viewRecord(bid, query, alive) {
       </div>
       <div id="inlineConfirm" class="inline-confirm" hidden></div>
     </section>`;
-  // The general Speak screen is Bolti (voice, with Boliye edits). A visit opened from a profile keeps the note flow.
-  if (!forced) mountLive($('#boltiMount'), { mode: 'record' });
+  // Speak is always Bolti: she talks, Bolti shows a card, and only a tap saves. There is no separate "check before saving"
+  // page any more, and nothing here starts a recording on its own. A visit opened from a profile or a due row lands here too.
+  mountLive($('#boltiMount'), { mode: 'record' });
+  return;
   const note = $('#note'), goBtn = $('#goBtn'), example = $('#example');
   if (state.settings.voiceOnly) goBtn.hidden = true;
   $('#showType')?.addEventListener('click', () => { $('#noteWrap').hidden = false; goBtn.hidden = false; $('#showType').hidden = true; note.focus(); });
