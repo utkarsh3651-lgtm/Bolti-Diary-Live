@@ -142,6 +142,12 @@ export function mountLive(root, { mode = 'ask' } = {}) {
         chip(t('live_interrupted'));
         show('listening');
         break;
+      case 'guard':  // the server withheld an answer that gave away how Bolti is built
+        stopPlayback();
+        if (current && current.role === 'assistant') current.el.textContent = m.text; else bubble('assistant', m.text);
+        endTurn();
+        show('listening');
+        break;
       case 'draft': renderDraft(m.draft); break;
       case 'turn_complete': endTurn(); break;
       case 'error': chip(m.message, false); stop(); break;

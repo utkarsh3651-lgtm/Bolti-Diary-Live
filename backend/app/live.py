@@ -31,7 +31,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi import WebSocket, WebSocketDisconnect
 
-from . import childcare, rules, store
+from . import childcare, persona, rules, store
 
 log = logging.getLogger("bolti.live")
 
@@ -45,7 +45,7 @@ MAX_TOOL_CALLS_PER_TURN = 6
 MAX_ROWS = 40  # rows per list, so one answer never floods the model's context
 
 SYSTEM = (
-    "You are Bolti, a voice assistant for {worker}, an ASHA or Anganwadi health worker in {village}, India. "
+    "{persona} You are speaking with {worker}, an ASHA or Anganwadi health worker in {village}, India. "
     "Today is {today}. "
     "Reply in the language she speaks (Hindi, Marathi, Bengali, Telugu or English), in short spoken sentences. "
     "For anything about people, visits, referrals or due visits, call a tool first and answer only from its result. "
@@ -57,7 +57,8 @@ SYSTEM = (
     "Call list_care_gaps only when she asks who is behind on care. "
     "For a list, say the count and the names. If a tool finds nothing, say so plainly. "
     "Do not give diagnoses or medicine doses. For any danger sign, tell her to refer the woman to the PHC today. "
-    "{mode_rules}"
+    "{mode_rules} "
+    "{guardrails}"
 )
 
 MODE_RULES = {
@@ -492,7 +493,7 @@ def enabled() -> bool:
 def system_prompt(worker: dict, mode: str = ASK_MODE) -> str:
     return SYSTEM.format(worker=worker.get("name") or "the worker",
                          village=worker.get("village") or "her area", today=_today(),
-                         mode_rules=MODE_RULES[mode])
+                         mode_rules=MODE_RULES[mode], persona=persona.PERSONA, guardrails=persona.GUARDRAILS)
 
 
 async def _all_turns(session):
@@ -551,6 +552,8 @@ async def relay(ws: WebSocket, worker_id: str, mode: str = ASK_MODE) -> None:
                 await session.send_tool_response(function_responses=responses)
 
             async def gemini_to_browser() -> None:
+                lang = worker.get("language") or "en"
+                heard, withheld = "", False  # what Bolti has said this turn; True once it gave away how she is built
                 async for resp in _all_turns(session):
                     if resp.tool_call and resp.tool_call.function_calls:
                         # Run lookups in their own task so audio keeps flowing while they run.
@@ -558,18 +561,27 @@ async def relay(ws: WebSocket, worker_id: str, mode: str = ASK_MODE) -> None:
                         tool_tasks.add(t)
                         t.add_done_callback(tool_tasks.discard)
                         continue
-                    if resp.data:
+                    if resp.data and not withheld:
                         await ws.send_json({"type": "audio", "data": base64.b64encode(resp.data).decode()})
                     sc = resp.server_content
                     if not sc:
                         continue
                     if sc.interrupted:
+                        heard, withheld = "", False
                         await ws.send_json({"type": "interrupted"})
                     if sc.input_transcription and sc.input_transcription.text:
                         await ws.send_json({"type": "transcript", "role": "user", "text": sc.input_transcription.text})
-                    if sc.output_transcription and sc.output_transcription.text:
-                        await ws.send_json({"type": "transcript", "role": "assistant", "text": sc.output_transcription.text})
+                    if sc.output_transcription and sc.output_transcription.text and not withheld:
+                        heard += sc.output_transcription.text
+                        if persona.leaks(heard):
+                            # Second check after the prompt: the rest of this answer is dropped and a stock line shown.
+                            withheld = True
+                            log.warning("live guard: answer withheld worker=%s", worker_id)
+                            await ws.send_json({"type": "guard", "text": persona.refusal(lang)})
+                        else:
+                            await ws.send_json({"type": "transcript", "role": "assistant", "text": sc.output_transcription.text})
                     if sc.turn_complete:
+                        heard, withheld = "", False
                         await ws.send_json({"type": "turn_complete"})
 
             up = asyncio.create_task(browser_to_gemini())
