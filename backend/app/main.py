@@ -340,6 +340,8 @@ def add_person(body: PersonIn, user: dict = Depends(worker_only)) -> dict:
 class PersonPatch(BaseModel):
     name: Optional[str] = Field(None, max_length=80)
     address: Optional[str] = Field(None, max_length=160)
+    pregnancy_months: Optional[float] = Field(None, ge=0.5, le=9.5)
+    child_age_months: Optional[float] = Field(None, ge=0, le=60)
     base: Optional[dict] = None  # the values this phone last saw; a moved-on record is refused
     client_id: Optional[str] = Field(None, max_length=64)
 
@@ -769,6 +771,29 @@ def export_person(bid: str, user: dict = Depends(worker_only)) -> Response:
     _audit(user, "person_exported", bid)
     return Response(json.dumps(data, ensure_ascii=False, indent=2), media_type="application/json",
                     headers={"Content-Disposition": f'attachment; filename="bolti-{bid}-records.json"'})
+
+
+class ArchiveIn(BaseModel):
+    client_id: Optional[str] = Field(None, max_length=64)
+
+
+@app.post("/api/beneficiaries/{bid}/archive")
+def archive_person(bid: str, body: ArchiveIn, user: dict = Depends(worker_only)) -> dict:
+    """Hide a person from every list. Nothing is deleted; /restore brings her back."""
+    out = store.archive_beneficiary(user["id"], bid, by=user["id"], client_id=body.client_id)
+    if out is None:
+        raise HTTPException(404, "Not found.")
+    _audit(user, "person_archived", bid, {})
+    return {"ok": True, "id": bid}
+
+
+@app.post("/api/beneficiaries/{bid}/restore")
+def restore_person(bid: str, user: dict = Depends(worker_only)) -> dict:
+    out = store.restore_beneficiary(user["id"], bid, by=user["id"])
+    if out is None:
+        raise HTTPException(404, "Not found.")
+    _audit(user, "person_restored", bid, {})
+    return {"ok": True, "id": bid}
 
 
 @app.delete("/api/beneficiaries/{bid}")

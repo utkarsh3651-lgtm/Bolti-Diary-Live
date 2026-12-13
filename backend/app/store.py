@@ -111,7 +111,7 @@ def db() -> sqlite3.Connection:
             _db.execute("ALTER TABLE changes ADD COLUMN client_id TEXT")
         _db.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_changes_client ON changes(client_id)")
         have_b = {r["name"] for r in _db.execute("PRAGMA table_info(beneficiaries)")}
-        for col in ("dob", "consent_at", "mother_id", "delivered_on", "delivery"):
+        for col in ("dob", "consent_at", "mother_id", "delivered_on", "delivery", "archived_at", "archived_by"):
             if col not in have_b:
                 _db.execute(f"ALTER TABLE beneficiaries ADD COLUMN {col} TEXT")
         # PINs made before hashing existed are hashed in place on first start.
@@ -254,6 +254,43 @@ def erase_beneficiary(worker_id: str, bid: str) -> dict | None:
     return counts
 
 
+def person_footprint(worker_id: str, bid: str) -> dict | None:
+    """What archiving this person hides: visits and alerts still open. None if not this worker's."""
+    conn = db()
+    if not conn.execute("SELECT 1 FROM beneficiaries WHERE id=? AND worker_id=?", (bid, worker_id)).fetchone():
+        return None
+    visits = conn.execute("SELECT COUNT(*) c FROM visits WHERE beneficiary_id=? AND removed_at IS NULL", (bid,)).fetchone()["c"]
+    open_alerts = conn.execute("SELECT COUNT(*) c FROM alerts WHERE beneficiary_id=? AND status!='resolved'", (bid,)).fetchone()["c"]
+    return {"visits": visits, "open_alerts": open_alerts}
+
+
+def archive_beneficiary(worker_id: str, bid: str, by: str, client_id: str | None = None) -> dict | None:
+    """Hide a person from every list without deleting anything. restore_beneficiary brings her back."""
+    with _lock:
+        conn = db()
+        seen = _seen(conn, client_id)
+        if seen:
+            return get_beneficiary(seen)
+        if not conn.execute("SELECT 1 FROM beneficiaries WHERE id=? AND worker_id=?", (bid, worker_id)).fetchone():
+            return None
+        conn.execute("UPDATE beneficiaries SET archived_at=?, archived_by=?, version=COALESCE(version,1)+1 WHERE id=?",
+                     (iso(), by, bid))
+        _log_change(conn, worker_id, "archive_person", bid, {}, by, client_id)
+        conn.commit()
+    return get_beneficiary(bid)
+
+
+def restore_beneficiary(worker_id: str, bid: str, by: str) -> dict | None:
+    with _lock:
+        conn = db()
+        if not conn.execute("SELECT 1 FROM beneficiaries WHERE id=? AND worker_id=?", (bid, worker_id)).fetchone():
+            return None
+        conn.execute("UPDATE beneficiaries SET archived_at=NULL, archived_by=NULL, version=COALESCE(version,1)+1 WHERE id=?", (bid,))
+        _log_change(conn, worker_id, "restore_person", bid, {}, by)
+        conn.commit()
+    return get_beneficiary(bid)
+
+
 # ---------------------------------------------------------------- beneficiaries
 
 def _norm(name: str | None) -> str:
@@ -273,11 +310,13 @@ def child_age_months(b: dict) -> float | None:
     return childcare.age_months(dob) if dob else b.get("child_age_months")
 
 
-def list_beneficiaries(worker_id: str | None = None) -> list[dict]:
+def list_beneficiaries(worker_id: str | None = None, include_archived: bool = False) -> list[dict]:
     q = "SELECT * FROM beneficiaries" + (" WHERE worker_id=?" if worker_id else "") + " ORDER BY name"
     out = []
     for r in db().execute(q, (worker_id,) if worker_id else ()).fetchall():
         b = dict(r)
+        if b.get("archived_at") and not include_archived:
+            continue  # archived people stay in the database but leave every list
         b["current_months"] = current_months(b)
         if b["kind"] in ("child", "newborn"):
             b["age_months"] = child_age_months(b)
@@ -603,6 +642,8 @@ def list_register(register: str, worker_id: str | None = None, limit: int = 300)
 
 REMOVE_REASONS = ("mistake", "duplicate", "wrong_woman")
 EDITABLE = {"name": 80, "address": 160}
+# Numbers a worker can correct by voice. pregnancy_months counts on from the day it is corrected.
+NUMERIC = {"pregnancy_months": (0.5, 9.5), "child_age_months": (0, 60)}
 
 
 def _clean(value: Any, limit: int) -> str:
@@ -720,12 +761,33 @@ def update_beneficiary(worker_id: str, bid: str, changes: dict, by: str, base: d
                 conflicts.append({"field": field, "current": cur, "incoming": new, "base": base[field]})
                 continue
             applied[field] = {"old": cur, "new": new}
+        for field, (lo, hi) in NUMERIC.items():
+            if changes.get(field) is None:
+                continue
+            new = round(float(changes[field]), 1)
+            if not lo <= new <= hi:
+                raise ValueError(f"{field} must be from {lo} to {hi}")
+            if field == "pregnancy_months" and b["kind"] != "pregnant":
+                raise ValueError("months of pregnancy apply to a pregnant woman")
+            if field == "child_age_months" and (b["kind"] not in ("child", "newborn") or b.get("dob")):
+                raise ValueError("this child's age comes from the date of birth")
+            cur = current_months(b) if field == "pregnancy_months" else b.get(field)
+            if cur is not None and abs(float(cur) - new) < 0.05:
+                continue
+            seen_val = (base or {}).get(field)
+            if seen_val is not None and cur is not None and abs(float(seen_val) - float(cur)) > 0.6:
+                conflicts.append({"field": field, "current": cur, "incoming": new, "base": seen_val})
+                continue
+            applied[field] = {"old": cur, "new": new}
         if conflicts:
             raise Conflict(conflicts, {f: b.get(f) for f in EDITABLE} | {"version": b.get("version")})
         if applied:
-            conn.execute("UPDATE beneficiaries SET " + ",".join(f"{k}=?" for k in applied) +
+            sets = dict((k, v["new"]) for k, v in applied.items())
+            if "pregnancy_months" in sets:
+                sets["months_recorded_on"] = date.today().isoformat()
+            conn.execute("UPDATE beneficiaries SET " + ",".join(f"{k}=?" for k in sets) +
                          ", version=COALESCE(version,1)+1 WHERE id=?",
-                         (*[v["new"] for v in applied.values()], bid))
+                         (*sets.values(), bid))
         if applied or client_id:
             _log_change(conn, worker_id, "edit_person", bid, applied, by, client_id)
         conn.commit()

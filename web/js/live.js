@@ -9,7 +9,9 @@ import { extraText } from './extras.js';
 
 const RISK_KEYS = { refer: 'draft_risk_refer', watch: 'draft_risk_watch', none: 'draft_risk_none' };
 const LANG_TAG = { en: 'en-IN', hi: 'hi-IN', mr: 'mr-IN', bn: 'bn-IN', te: 'te-IN' };
-const TITLES = { visit: 'draft_title', new_person: 'draft_person', change: 'draft_change', removal: 'draft_remove' };
+const TITLES = { visit: 'draft_title', new_person: 'draft_person', change: 'draft_change', removal: 'draft_remove',
+                 vaccine: 'draft_vaccine', archive: 'draft_archive' };
+const FIELD_LABEL = { address: 'draft_address', name: 'draft_name', pregnancy_months: 'draft_months', child_age_months: 'draft_child_age' };
 const REASONS = [['mistake', 'reason_mistake'], ['duplicate', 'reason_duplicate'], ['wrong_woman', 'reason_wrong']];
 const pick = (obj) => (obj && (obj[getLang()] || obj.en)) || '';
 const newId = () => (crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(16).slice(2)}`);
@@ -54,9 +56,27 @@ export function mountLive(root, { mode = 'ask' } = {}) {
     scroll();
     return x;
   };
-  const chip = (text, ok = true) => {
-    thread.appendChild(el('div', `live-chip${ok ? '' : ' fail'}`, text));
+  // `undo` (optional) is an async function that reverses the change and returns the new chip text.
+  const chip = (text, ok = true, undo = null) => {
+    const c = el('div', `live-chip${ok ? '' : ' fail'}`, text);
+    if (undo) {
+      const b = button('live-chip-undo', t('draft_undo'), async () => {
+        b.disabled = true;
+        try { c.textContent = await undo(); } catch { c.textContent = t('draft_fail'); c.classList.add('fail'); }
+      });
+      c.append(' ', b);
+    }
+    thread.appendChild(c);
     scroll();
+  };
+  const numberField = (labelKey, min, max, step) => {
+    const wrap = el('label', 'live-num');
+    wrap.append(el('span', null, t(labelKey)));
+    const input = document.createElement('input');
+    input.type = 'number'; input.inputMode = 'decimal'; input.min = min; input.max = max; input.step = step;
+    input.placeholder = t('draft_months_missing');
+    wrap.append(input);
+    return { wrap, get: () => { const v = parseFloat(input.value); return Number.isFinite(v) && v >= min && v <= max ? v : null; } };
   };
   // Transcript pieces from one speaker join into one bubble until the turn ends.
   const addTranscript = (role, text) => {
@@ -147,7 +167,7 @@ export function mountLive(root, { mode = 'ask' } = {}) {
 
   const renderDraft = (d) => {
     const card = el('div', 'live-draft');
-    card.append(el('p', 'live-draft-title', t(TITLES[d.kind] || 'draft_title')));
+    card.append(el('p', 'live-draft-title', t(d.kind === 'vaccine' && d.action === 'undo' ? 'draft_vaccine_undo' : (TITLES[d.kind] || 'draft_title'))));
     const body = el('ul', 'live-draft-body');
     const extras = [];
     const actions = el('div', 'live-draft-actions');
@@ -158,25 +178,36 @@ export function mountLive(root, { mode = 'ask' } = {}) {
 
     if (d.kind === 'new_person') {
       const f = d.fields || {};
-      lines = [f.name, f.kind === 'pregnant' ? `${t('draft_pregnant')}: ${f.pregnancy_months ?? '—'}` : `${t('draft_child')}: ${f.child_age_months ?? '—'}`,
-               `${t('draft_address')}: ${f.address || t('draft_not_recorded')}`];
+      const isPreg = f.kind === 'pregnant';
+      const given = isPreg ? f.pregnancy_months : f.child_age_months;
+      let monthsField = null;
+      lines = [f.name, `${t('draft_address')}: ${f.address || t('draft_not_recorded')}`];
+      if (given != null) lines.splice(1, 0, `${t(isPreg ? 'draft_months' : 'draft_child_age')}: ${given}`);
+      else {
+        // Not said yet: she can type it here, or leave it blank and add it later.
+        monthsField = numberField(isPreg ? 'draft_months' : 'draft_child_age', isPreg ? 0.5 : 0, isPreg ? 9.5 : 60, isPreg ? 0.5 : 1);
+        extras.push(monthsField.wrap);
+      }
+      label = t('draft_add_person');
       if ((d.similar || []).length) {
         const note = el('div', 'live-draft-note', t('draft_similar'));
         const list = el('div', 'live-similar');
         d.similar.forEach((s) => list.appendChild(button('btn ghost small', t('draft_open', { name: s.name }),
           () => { window.location.hash = `#/b/${s.id}`; })));
         extras.push(note, list);
-        label = t('draft_new_person');
+        label = t('draft_add_anyway');
       }
       action = async () => {
         const r = await sendChange({ kind: 'add_person', label: f.name, method: 'POST', path: '/api/beneficiaries', json: {
-          name: f.name, kind: f.kind, address: f.address, pregnancy_months: f.pregnancy_months,
-          child_age_months: f.child_age_months, force: (d.similar || []).length > 0 } });
+          name: f.name, kind: f.kind, address: f.address,
+          pregnancy_months: isPreg ? (monthsField ? monthsField.get() : f.pregnancy_months) : null,
+          child_age_months: isPreg ? null : (monthsField ? monthsField.get() : f.child_age_months),
+          force: (d.similar || []).length > 0 } });
         return r.queued ? [[t('draft_queued'), true]] : [[t('draft_saved_person'), true]];
       };
     } else if (d.kind === 'change') {
       const [field, c] = Object.entries(d.changes || {})[0] || [];
-      lines = [d.name, `${field === 'address' ? t('draft_address') : t('draft_name')}: ${c?.old || t('draft_not_recorded')} → ${c?.new}`];
+      lines = [d.name, `${t(FIELD_LABEL[field] || 'draft_name')}: ${c?.old ?? t('draft_not_recorded')} → ${c?.new}`];
       action = async () => {
         try {
           // base = the value the worker heard about; the server refuses the edit if the record has moved on.
@@ -217,6 +248,40 @@ export function mountLive(root, { mode = 'ask' } = {}) {
           throw err;
         }
       };
+    } else if (d.kind === 'vaccine') {
+      const undo = d.action === 'undo';
+      lines = [d.name, `${extraText('vac_title')}: ${pick(d.dose)}`];
+      if (!undo && d.given_on) lines.push(t('draft_given_on', { date: d.given_on }));
+      label = t(undo ? 'draft_vaccine_undo_btn' : 'draft_vaccine_given');
+      action = async () => {
+        const base = `/api/beneficiaries/${d.beneficiary_id}/vaccinations`;
+        try {
+          const r = undo
+            ? await sendChange({ kind: 'vaccine_undo', label: d.name, method: 'DELETE', path: `${base}/${d.code}`, json: {} })
+            : await sendChange({ kind: 'vaccine_given', label: d.name, method: 'POST', path: base, json: { code: d.code, given_on: d.given_on || null } });
+          return r.queued ? [[t('draft_queued'), true]] : [[t(undo ? 'draft_vaccine_undone' : 'draft_vaccine_saved'), true]];
+        } catch (err) {
+          if (err.status === 404) return [[t('draft_gone'), false]];
+          throw err;
+        }
+      };
+    } else if (d.kind === 'archive') {
+      // Archiving only hides her. The chip that follows has an Undo that brings her back.
+      lines = [d.name, d.village, t('draft_visits_n', { n: d.visits || 0 })];
+      if (d.open_alerts) lines.push(t('draft_alerts_n', { n: d.open_alerts }));
+      extras.push(el('div', 'live-draft-note', t('draft_archive_note')));
+      label = t('draft_archive_btn');
+      action = async () => {
+        try {
+          const r = await sendChange({ kind: 'archive_person', label: d.name, method: 'POST', path: `/api/beneficiaries/${d.beneficiary_id}/archive`, json: {} });
+          if (r.queued) return [[t('draft_queued'), true]];
+          const restore = async () => { await api(`/api/beneficiaries/${d.beneficiary_id}/restore`, { method: 'POST', json: {} }); return t('draft_restored'); };
+          return [[t('draft_archived'), true, restore]];
+        } catch (err) {
+          if (err.status === 404) return [[t('draft_gone'), false]];
+          throw err;
+        }
+      };
     } else {
       // visit: the risk check and reasons are shown, and the server re-runs them on Save.
       lines = visitLines(d);
@@ -244,13 +309,14 @@ export function mountLive(root, { mode = 'ask' } = {}) {
     card.append(body, ...extras);
 
     const discard = button('btn ghost small', t('draft_discard'), () => { card.remove(); chip(t('draft_discarded')); });
-    const primary = button(d.kind === 'removal' ? 'btn danger small' : 'btn primary small', label, async () => {
+    const risky = d.kind === 'removal' || d.kind === 'archive' || (d.kind === 'vaccine' && d.action === 'undo');
+    const primary = button(risky ? 'btn danger small' : 'btn primary small', label, async () => {
       primary.disabled = true;
       discard.disabled = true;
       try {
         const out = await action();
         card.remove();
-        out.forEach(([text, ok]) => chip(text, ok));
+        out.forEach(([text, ok, undo]) => chip(text, ok, undo));
       } catch (err) {
         primary.disabled = false;
         discard.disabled = false;

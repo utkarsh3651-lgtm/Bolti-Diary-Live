@@ -66,7 +66,11 @@ MODE_RULES = {
     "record": "To record a visit, collect the name and only the values she says, then call propose_visit. "
               "For a baby, also take the birth weight and any vaccines she says were given (vaccines_given). "
               "To add a woman or child, call propose_new_person with what she said. "
-              "To change a name or an address, call propose_change. To remove a visit, call propose_removal; she picks the reason on her screen. "
+              "To change a name, an address, or the months of pregnancy, call propose_change. "
+              "To mark a vaccine as given, or to undo one entered by mistake, call propose_vaccine. "
+              "To remove a visit, call propose_removal; she picks the reason on her screen. "
+              "To take a person off her list, call propose_archive; it only hides her and can be undone. "
+              "If two people could match a name, ask which one before you call anything. "
               "Each proposal appears as a card, and she taps Save or Remove. Never say anything is saved or removed until she has tapped. "
               "If a card lists similar names, ask her whether it is the same woman before she saves. "
               "You never remove a record yourself, and you never change a record without a proposal card.",
@@ -331,26 +335,41 @@ def _propose_person(worker_id: str, args: dict) -> dict:
     return {"draft": draft, "status": "shown to the worker; not saved until she taps Save"}
 
 
-@tool("propose_change", "Propose a new name or address for a person's record. The worker sees the old and new values, "
-      "and it is saved only when she taps Save.", {
+@tool("propose_change", "Propose a new name, address, or month count for a person's record. The worker sees the old and "
+      "new values, and it is saved only when she taps Save.", {
           "name": {"type": "STRING", "description": "The person whose record it is, as she said it"},
-          "field": {"type": "STRING", "enum": ["address", "name"]},
-          "value": {"type": "STRING", "description": "The new address or name, as she said it"},
-      }, ("name", "field", "value"), modes=WRITE_ONLY)
+          "field": {"type": "STRING", "enum": ["address", "name", "pregnancy_months", "child_age_months"]},
+          "value": {"type": "STRING", "description": "The new address or name, as she said it. Leave out for the month fields"},
+          "months": {"type": "NUMBER", "description": "The new months pregnant (0.5 to 9.5) or the child's age in months"},
+      }, ("name", "field"), modes=WRITE_ONLY)
 def _propose_change(worker_id: str, args: dict) -> dict:
     query = _str(args.get("name"))
     if not query:
         return {"error": "name is required"}
     field = args.get("field")
-    if field not in store.EDITABLE:
-        return {"error": "field must be address or name"}
-    value = _str(args.get("value"), store.EDITABLE[field])
-    if not value:
-        return {"error": "the new value is empty"}
     b = store.find_beneficiary(worker_id, query, query)
     if not b:
         return {"error": "no one with that name is on the list",
                 "known_names": [x["name"] for x in store.list_beneficiaries(worker_id)][:MAX_ROWS]}
+    if field in store.NUMERIC:
+        new, err = _checked_number({field: args.get("months")}, field)
+        if err or new is None:
+            return {"error": err or "say how many months"}
+        if field == "pregnancy_months" and b["kind"] != "pregnant":
+            return {"error": f"{b['name']} is not on the list as a pregnant woman"}
+        if field == "child_age_months" and (b["kind"] not in ("child", "newborn") or b.get("dob")):
+            return {"error": "this child's age comes from the date of birth, so it cannot be typed in"}
+        old = b.get("current_months") if field == "pregnancy_months" else b.get("child_age_months")
+        if old is not None and abs(float(old) - new) < 0.05:
+            return {"error": "the record already says that"}
+        draft = {"kind": "change", "beneficiary_id": b["id"], "name": b["name"],
+                 "changes": {field: {"old": old, "new": new}}}
+        return {"draft": draft, "status": "shown to the worker; not changed until she taps Save"}
+    if field not in store.EDITABLE:
+        return {"error": "field must be address, name, pregnancy_months or child_age_months"}
+    value = _str(args.get("value"), store.EDITABLE[field])
+    if not value:
+        return {"error": "the new value is empty"}
     if b.get(field) == value:
         return {"error": "the record already says that"}
     draft = {"kind": "change", "beneficiary_id": b["id"], "name": b["name"],
@@ -383,6 +402,58 @@ def _propose_removal(worker_id: str, args: dict) -> dict:
              "bp": f"{f['systolic']}/{f['diastolic']}" if f.get("systolic") and f.get("diastolic") else None,
              "risk": (v.get("risk") or {}).get("level")}
     return {"draft": draft, "status": "shown to the worker; not removed until she taps Remove"}
+
+
+@tool("propose_vaccine", "Propose marking one vaccine dose as given to a child, or undoing one that was entered by mistake. "
+      "The worker taps Save to confirm.", {
+          "name": {"type": "STRING", "description": "The child's name, as the worker said it"},
+          "vaccine": {"type": "STRING", "enum": VACCINE_CODES},
+          "action": {"type": "STRING", "enum": ["given", "undo"]},
+          "given_on": {"type": "STRING", "description": "The date it was given as YYYY-MM-DD, if she said one. Default today"},
+      }, ("name", "vaccine"), modes=WRITE_ONLY)
+def _propose_vaccine(worker_id: str, args: dict) -> dict:
+    code = args.get("vaccine")
+    if code not in VACCINE_CODES:
+        return {"error": "unknown vaccine", "vaccines": VACCINE_CODES}
+    action = args.get("action") or "given"
+    if action not in ("given", "undo"):
+        return {"error": "action must be given or undo"}
+    b = store.find_beneficiary(worker_id, _str(args.get("name")), _str(args.get("name")))
+    if not b:
+        return {"error": "no one with that name is on the list"}
+    if b["kind"] not in ("child", "newborn"):
+        return {"error": f"{b['name']} is not a child on the list"}
+    day = _str(args.get("given_on"), 10) or None
+    if day:
+        parsed = childcare.parse_day(day)
+        if not parsed or parsed > datetime.now(ZoneInfo("Asia/Kolkata")).date():
+            return {"error": "the date is not valid or is in the future"}
+    on_record = store.given_vaccines(b["id"])
+    if action == "given" and code in on_record:
+        return {"error": f"{code} is already recorded as given on {on_record[code]}"}
+    if action == "undo" and code not in on_record:
+        return {"error": f"{code} is not recorded for this child"}
+    dose = next(d["name"] for d in childcare.DOSES if d["code"] == code)
+    draft = {"kind": "vaccine", "beneficiary_id": b["id"], "name": b["name"], "code": code, "dose": dose,
+             "action": action, "given_on": day}
+    return {"draft": draft, "status": "shown to the worker; not saved until she taps Save"}
+
+
+@tool("propose_archive", "Propose taking a woman or child off the worker's list. This only hides her and can be undone; nothing "
+      "is deleted. The worker taps the button to confirm.", {
+          "name": {"type": "STRING", "description": "The person to hide, as the worker said it"},
+      }, ("name",), modes=WRITE_ONLY)
+def _propose_archive(worker_id: str, args: dict) -> dict:
+    query = _str(args.get("name"))
+    if not query:
+        return {"error": "name is required"}
+    b = store.find_beneficiary(worker_id, query, query)
+    if not b:
+        return {"error": "no one with that name is on the list"}
+    foot = store.person_footprint(worker_id, b["id"]) or {"visits": 0, "open_alerts": 0}
+    draft = {"kind": "archive", "beneficiary_id": b["id"], "name": b["name"], "person_kind": b["kind"],
+             "village": b.get("village"), **foot}
+    return {"draft": draft, "status": "shown to the worker; not hidden until she taps the button"}
 
 
 TOOL_DECLARATIONS = [entry["decl"] for entry in _TOOLS.values()]

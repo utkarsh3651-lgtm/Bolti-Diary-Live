@@ -608,3 +608,8 @@ details summary { cursor: pointer; font-size: 14px; color: var(--ink-2); font-we
 .briefing-body #briefingText:not(.loading) { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; cursor: pointer; }
 .briefing-body #briefingText.open { -webkit-line-clamp: unset; display: block; }
 :focus-visible { outline: 3px solid #1f4fd8; outline-offset: 2px; }
+
+/* Voice edits: month field on the add-person card, Undo on the chip that follows a change */
+.live-num { display: grid; gap: 4px; font-size: 14px; }
+.live-num input { min-height: 44px; padding: 8px 12px; border: 1px solid #d9cdb4; border-radius: 12px; font: inherit; background: #fff; }
+.live-chip-undo { margin-left: 8px; min-height: 36px; padding: 4px 14px; border-radius: 999px; border: 1px solid currentColor; background: transparent; color: inherit; font: inherit; font-weight: 700; cursor: pointer; }
